@@ -49,6 +49,7 @@ $env:HARBOR_PUBLIC_HOSTS="<random>.trycloudflare.com"; node server.mjs
 | `HARBOR_MCP_AUTO_INSTALL` | Set to `0` to skip the Freebuff MCP bridge install. | Automatic install on |
 | `HARBOR_FREEBUFF_BRIDGE` | Path to a Freebuff MCP bridge you manage. | Not set |
 | `HARBOR_SKILL_DIR` | Harbor skill folder. | `~/.agents/skills/harbor` |
+| `HARBOR_SKILLS_DIR` | Installed skills listed by the chat slash menu. | `~/.agents/skills` |
 | `HARBOR_AGENTS_MCP` | Agent MCP config. | `~/.agents/mcp.json` |
 | `HARBOR_DEEPAI_APP` | DeepAI Code desktop executable. | Platform default |
 | `HARBOR_DEEPAI_HELPER` | DeepAI chat, titles, and agent spawn helper. | `~/.agents/skills/harbor/scripts/deepai-swarm.mjs` |
@@ -68,4 +69,4 @@ Set the matching variable to point at another location. Defaults are described i
 | OpenCode | `HARBOR_OPENCODE_DB`, `HARBOR_OPENCODE_EXE` |
 | DeepAI | `HARBOR_DEEPAI_DB`, `HARBOR_DEEPAI_PI_DIR`, `HARBOR_DEEPAI_DSH_DIR`, `HARBOR_DEEPAI_THREADS`, `HARBOR_DEEPAI_RUNTIME`, `HARBOR_DEEPAI_AUTH`, `HARBOR_DEEPAI_ACCOUNT`, `HARBOR_DEEPAI_MODELS_JSON`, `HARBOR_DEEPAI_APP`, `HARBOR_DEEPAI_HELPER` |
 | Freebuff | `HARBOR_MANICODE_DIR`, `HARBOR_FREEBUFF_AGENTS`, `HARBOR_FREEBUFF_BRIDGE`, `HARBOR_FREEBUFF_CLI`, `HARBOR_FREEBUFF_CONTACT`, `HARBOR_FREEBUFF_LOCK`, `HARBOR_FREEBUFF_METADATA`, `HARBOR_FREEBUFF_PACKAGE`, `HARBOR_FREEBUFF_DESKTOP_STATE`, `HARBOR_FREEBUFF_MCP_DIR` |
-| MCP and skill setup | `HARBOR_MCP_AUTO_INSTALL`, `HARBOR_DEPS_AUTO_INSTALL`, `HARBOR_SKILL_DIR`, `HARBOR_AGENTS_MCP` |
+| MCP and skill setup | `HARBOR_MCP_AUTO_INSTALL`, `HARBOR_DEPS_AUTO_INSTALL`, `HARBOR_SKILL_DIR`, `HARBOR_SKILLS_DIR`, `HARBOR_AGENTS_MCP` |

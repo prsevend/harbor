@@ -610,9 +610,9 @@
 
   .chat-msg-body {
     max-width: 100%;
-    padding: 10px 12px;
-    font-size: 13.5px;
-    line-height: 1.55;
+    padding: 6px 9px;
+    font-size: 13px;
+    line-height: 1.4;
   }
 
   .chat-msg.is-user .chat-msg-body {
@@ -1672,8 +1672,8 @@
   }
 
   .chat-msg-body {
-    padding: 10px 11px;
-    font-size: 14px;
+    padding: 6px 9px;
+    font-size: 13px;
   }
 
   .chat-msg.is-user .chat-msg-body {

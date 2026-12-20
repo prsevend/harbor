@@ -14,6 +14,7 @@ Open **Settings** from the sidebar or the top bar. The same drawer has the theme
 - **Other detected sources:** read from their local files; there is no key field.
 - **DeepAI and Freebuff:** detected from their local runtime; there is no key field. When the Freebuff MCP bridge is missing, the Freebuff card has an **Install MCP** button that runs the bridge install and refreshes the connection.
 - **Harbor skill and dependencies:** this card checks and installs the Harbor skill, Freebuff CLI, Freebuff MCP bridge, and DeepAI Code. See [Harbor skill and dependencies](/harbor/docs/using-harbor/dependencies/).
+- **MCP servers:** add extra MCP servers for your agents in the same Settings page. See [Add other MCP servers](/harbor/docs/using-harbor/dependencies/#add-other-mcp-servers).
 
 ## Custom providers
 

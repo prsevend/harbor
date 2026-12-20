@@ -36,6 +36,8 @@ import { getWindowsStartupStatus, setWindowsStartup, windowsStartupSupported } f
 import { createArtworkResolver } from './media-art.mjs';
 import { applyUpdate, checkForUpdate } from './updater.mjs';
 import { ensureFreebuffMcp, freebuffMcpAutoInstallEnabled, freebuffMcpStatus } from './mcp.mjs';
+import { addMcpServer, listMcpServers, removeMcpServer, syncMcpServersToDeepAi } from './mcp-servers.mjs';
+import { listInstalledSkills } from './skills.mjs';
 import {
   autoEnsureHarborDependencies,
   ensureHarborDependencies,
@@ -787,6 +789,7 @@ function deepAiAgents(entries, provider) {
       status: textField(entry.status) || 'running',
       task: title,
       role: textField(entry.role) || 'Swarm agent',
+      parentId: textField(entry.parent) || textField(entry.parentId) || null,
       cwd,
       runtime: 'DeepAI Code desktop (local)',
       host: '127.0.0.1',
@@ -821,6 +824,7 @@ function freebuffAgents(entries) {
       status,
       task: textField(entry.task) || name,
       role: textField(entry.role) || 'Swarm agent',
+      parentId: textField(entry.parent) || textField(entry.parentId) || null,
       cwd,
       runtime: textField(entry.runtime) || 'Freebuff CLI (local)',
       host: '127.0.0.1',
@@ -1440,6 +1444,24 @@ function providerFromPath(pathname) {
   }
 }
 
+function mcpServerFromPath(pathname) {
+  const prefix = '/api/mcp/servers/';
+  if (!pathname.startsWith(prefix)) return '';
+  const raw = pathname.slice(prefix.length);
+  if (!raw || raw.includes('/')) return '';
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return '';
+  }
+}
+
+function apiErrorStatus(error, fallback = 500) {
+  if (error instanceof HttpError) return error.status;
+  const status = Number(error && error.status);
+  return Number.isInteger(status) && status >= 400 && status < 600 ? status : fallback;
+}
+
 function identity() {
   return {
     service: 'harbor',
@@ -2031,6 +2053,43 @@ async function handleApi(request, response, url) {
     return;
   }
 
+  if (pathname === '/api/skills' && head) {
+    try {
+      sendJson(response, 200, listInstalledSkills());
+    } catch (error) {
+      sendJson(response, 500, {
+        ok: false,
+        error: cleanText(error && error.message, 300) || 'Could not read skills',
+      });
+    }
+    return;
+  }
+
+  if (pathname === '/api/mcp/servers' && head) {
+    try {
+      sendJson(response, 200, listMcpServers());
+    } catch (error) {
+      sendJson(response, apiErrorStatus(error), {
+        ok: false,
+        error: cleanText(error && error.message, 300) || 'Could not read MCP servers',
+      });
+    }
+    return;
+  }
+
+  if (pathname === '/api/mcp/servers' && method === 'POST') {
+    try {
+      const body = await readJsonBody(request);
+      sendJson(response, 200, addMcpServer(body));
+    } catch (error) {
+      sendJson(response, apiErrorStatus(error), {
+        ok: false,
+        error: cleanText(error && error.message, 300) || 'Could not add the MCP server',
+      });
+    }
+    return;
+  }
+
   if (pathname === '/api/state' && head) {
     sendJson(response, 200, await stateCache.get());
     return;
@@ -2374,9 +2433,22 @@ async function handleApi(request, response, url) {
     return;
   }
 
+  const deleteMcpServer = mcpServerFromPath(pathname);
+  if (deleteMcpServer && method === 'DELETE') {
+    try {
+      sendJson(response, 200, removeMcpServer(deleteMcpServer));
+    } catch (error) {
+      sendJson(response, apiErrorStatus(error), {
+        ok: false,
+        error: cleanText(error && error.message, 300) || 'Could not remove the MCP server',
+      });
+    }
+    return;
+  }
+
   if (pathname.startsWith('/api/')) {
-    if (['/api/version', '/api/health', '/api/state', '/api/live', '/api/conversations', '/api/chat', '/api/chat/upload', '/api/chat/send', '/api/chat/new', '/api/chat/model', '/api/chat/title', '/api/chat/interrupt', '/api/media', '/api/media/art', '/api/media/action', '/api/audio/levels', '/api/agents/spawn', '/api/connections', '/api/providers', '/api/connections/test', '/api/dependencies', '/api/dependencies/install', '/api/mcp/freebuff', '/api/mcp/freebuff/install', '/api/refresh', '/api/update/check', '/api/update/apply', '/api/auth/status', '/api/auth/login', '/api/auth/logout', '/api/auth/change-pin', '/api/setup/status', '/api/setup', '/api/setup/startup'].includes(pathname)
-      || deleteProvider) {
+    if (['/api/version', '/api/health', '/api/state', '/api/live', '/api/conversations', '/api/chat', '/api/chat/upload', '/api/chat/send', '/api/chat/new', '/api/chat/model', '/api/chat/title', '/api/chat/interrupt', '/api/media', '/api/media/art', '/api/media/action', '/api/audio/levels', '/api/agents/spawn', '/api/connections', '/api/providers', '/api/connections/test', '/api/dependencies', '/api/dependencies/install', '/api/skills', '/api/mcp/freebuff', '/api/mcp/freebuff/install', '/api/mcp/servers', '/api/refresh', '/api/update/check', '/api/update/apply', '/api/auth/status', '/api/auth/login', '/api/auth/logout', '/api/auth/change-pin', '/api/setup/status', '/api/setup', '/api/setup/startup'].includes(pathname)
+      || deleteProvider || deleteMcpServer) {
       const allowByPath = {
         '/api/version': 'GET, HEAD',
         '/api/auth/status': 'GET, HEAD',
@@ -2407,13 +2479,15 @@ async function handleApi(request, response, url) {
         '/api/connections/test': 'POST',
         '/api/dependencies': 'GET, HEAD',
         '/api/dependencies/install': 'POST',
+        '/api/skills': 'GET, HEAD',
         '/api/mcp/freebuff': 'GET, HEAD',
         '/api/mcp/freebuff/install': 'POST',
+        '/api/mcp/servers': 'GET, HEAD, POST',
         '/api/refresh': 'POST',
         '/api/update/check': 'GET, HEAD',
         '/api/update/apply': 'POST',
       };
-      const allow = deleteProvider ? 'DELETE' : allowByPath[pathname] || 'GET, HEAD';
+      const allow = deleteProvider || deleteMcpServer ? 'DELETE' : allowByPath[pathname] || 'GET, HEAD';
       sendJson(response, 405, { ok: false, error: 'Method not allowed' }, { Allow: allow });
     } else {
       sendJson(response, 404, { ok: false, error: 'Not found' });
@@ -2721,6 +2795,9 @@ async function start() {
       console.log(`Public host names allowed: ${PUBLIC_HOSTS.join(', ')}. Requests with other Host names are rejected.`);
     }
 
+    const mcpSync = syncMcpServersToDeepAi();
+    if (mcpSync.changed) console.log('DeepAI Code MCP config updated.');
+    else if (mcpSync.ok === false) console.error(`DeepAI Code MCP config: ${cleanText(mcpSync.error, 240)}`);
     stateCache.refresh().catch(() => {});
     liveSnapshotCache.refresh().catch(() => {});
     conversationsCache.refresh().catch(() => {});

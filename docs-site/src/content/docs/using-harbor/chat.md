@@ -18,11 +18,25 @@ The chat workspace is full-bleed below the header: no outer window card, no inse
 
 ## Providers and model picker
 
-The model picker lists each provider that is set up, with effort where the provider supports it. Custom providers use the OpenAI SDK (`/chat/completions`) or the Anthropic SDK (`/v1/messages`). Their chat list is stored in `data/custom-chats.json` on this machine.
+The model picker lists each provider that is set up, with effort where the provider supports it. New chats start on DeepAI with your saved DeepAI model and effort when DeepAI is ready; if DeepAI is not ready, Harbor uses the first ready provider. Custom providers use the OpenAI SDK (`/chat/completions`) or the Anthropic SDK (`/v1/messages`). Their chat list is stored in `data/custom-chats.json` on this machine.
 
 Harbor loads custom models from the provider's models endpoint. If that endpoint is blocked (for example an IP allowlist error) or returns no chat models, Harbor tries the gateway's public `/api/pricing` list and shows the API error under the model picker in Chat. Select-like controls use custom dropdowns instead of native `<select>` elements.
 
 See [Connections and settings](/harbor/docs/using-harbor/connections/) for provider keys, base URLs and custom provider setup.
+
+## Slash commands
+
+Type `/` at the start of the message box on the new-chat home or in an active chat to open the slash command menu. Keep typing to filter the commands, type after a command to search its list, use Up and Down to move, and press Enter or Tab to pick an item. Escape closes the menu.
+
+- `/skills`: choose an installed skill from `~/.agents/skills` (or `HARBOR_SKILLS_DIR`) by name or description. Harbor inserts `Use the <name> skill: ` into the message.
+- `/mcps`: choose an MCP server from `~/.agents/mcp.json` by name or details. Harbor inserts `Use the <name> MCP server: ` into the message.
+- `/model`: switch the provider and model for the chat.
+- `/effort`: set the thinking effort for the current model.
+- `/agents`: open the agent spawn dialog.
+- `/new`: start a new chat.
+- `/clear`: clear the message box and attachments.
+
+The menu loads the skill list from `GET /api/skills` and the MCP server list from `GET /api/mcp/servers` each time you open those submenus. Restart Harbor after a server update if the slash menu does not show the new commands or skills.
 
 ## Working folders
 

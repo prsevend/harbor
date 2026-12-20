@@ -730,15 +730,15 @@
   border-radius: 0;
   background: transparent;
   color: var(--text);
-  font-size: 14px;
-  line-height: 1.65;
+  font-size: 13px;
+  line-height: 1.4;
 }
 
 .chat-msg.is-user .chat-msg-body {
-  max-width: min(78%, 600px);
-  padding: 10px 14px;
+  max-width: min(74%, 560px);
+  padding: 6px 11px;
   border: 0;
-  border-radius: 14px 14px 4px 14px;
+  border-radius: 12px 12px 5px 12px;
   background: var(--rd-bubble);
 }
 
@@ -751,7 +751,7 @@
 }
 
 .chat-text-block + .chat-text-block {
-  margin-top: 11px;
+  margin-top: 6px;
 }
 
 .chat-msg-body p,

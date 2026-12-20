@@ -16,6 +16,7 @@ The installer:
 - Updates `xqc-swarm` mentions in `~/.agents/AGENTS.md`, the `freebuff` skill, DeepAI Code's generated `AGENTS.md` copies, and DeepAI Code cache files.
 - Registers the `harbor` and `freebuff` MCP servers in `~/.agents/mcp.json`.
 - Removes the old `xqc-swarm` MCP entry.
+- Syncs the enabled MCP servers to DeepAI Code's DSH and Pi configs.
 
 ## Automatic and on-demand installs
 
@@ -31,6 +32,20 @@ The installer runs these steps:
 Set `HARBOR_DEPS_AUTO_INSTALL=0` to skip the extra startup installs (skill, Freebuff CLI, DeepAI Code). Set `HARBOR_MCP_AUTO_INSTALL=0` to skip the Freebuff MCP bridge install, or set `HARBOR_FREEBUFF_BRIDGE` to use a bridge path you manage. The Freebuff card still shows an **Install MCP** button while the bridge is missing.
 
 `POST /api/dependencies/install` runs all steps, and `GET /api/dependencies` reports their status.
+
+## Add other MCP servers
+
+Open **Settings > MCP servers** to add more MCP servers for your agents. Harbor saves each server in `~/.agents/mcp.json` (or `HARBOR_AGENTS_MCP`), the same file the Harbor skill uses. The list shows every server in that file. Harbor also adds the enabled servers to DeepAI Code's DSH config (`~/.deepai-code/userdata/deepai/dsh/cordis.patch.yml`) and Pi config (`~/.deepai-code/userdata/deepai/pi/deepai/mcp.json`), so DeepAI Code chats can use them. Existing DeepAI entries such as `freebuff` stay unchanged. DSH loads these servers on demand: the agent sees their tool names and loads the tools with `mcp__<serverName>__load_tools`.
+
+- **Local command (stdio):** enter a command (the program only, such as `npx` or `cmd.exe`), optional arguments (one per line), optional environment variables (`KEY=value`, one per line), and an optional working folder.
+- **JSON config:** open **Paste JSON config**, paste the full config from the server guide (for example `{ "mcpServers": { ... } }`), and click **Import JSON**. You can also paste the JSON into **Arguments** and click **Add MCP server**.
+- **Remote URL (HTTP):** enter the URL of a streamable HTTP endpoint and optional headers (`Name: value`, one per line).
+
+`harbor` and `freebuff` are managed by Harbor and cannot be removed there. Other entries in the file can be removed. Server names use letters, numbers, dashes and underscores; spaces become dashes. Names that differ only by `-` and `_` count as the same server. Restart DeepAI Code or the MCP client after you add or remove a server. Removing a server deletes its entry from `~/.agents/mcp.json` and from the DeepAI Code configs, so after the client restarts it can no longer start or contact that server. Harbor only writes the configs; the agent starts the server when it connects. Only add servers you trust. Saved environment and header values are not returned by the API.
+
+You can also ask a chat agent to install a server. When the user says "install this MCP" and gives a config, URL or command, the Harbor skill calls its `mcp_install_server` tool (or runs `swarm-mcp.mjs install-mcp` as a CLI fallback). The agent writes the same `~/.agents/mcp.json` and DeepAI Code configs. The Harbor MCP server also has `mcp_list_servers` and `mcp_remove_server` tools.
+
+The routes are `GET /api/mcp/servers`, `POST /api/mcp/servers`, and `DELETE /api/mcp/servers/:name`.
 
 ## Helper paths
 

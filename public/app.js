@@ -29,6 +29,8 @@
   const MCP_FREEBUFF_INSTALL_URL = "/api/mcp/freebuff/install";
   const DEPENDENCIES_URL = "/api/dependencies";
   const DEPENDENCIES_INSTALL_URL = "/api/dependencies/install";
+  const MCP_SERVERS_URL = "/api/mcp/servers";
+  const SKILLS_URL = "/api/skills";
   const AUTH_STATUS_URL = "/api/auth/status";
   const AUTH_LOGOUT_URL = "/api/auth/logout";
   const AUTH_CHANGE_PIN_URL = "/api/auth/change-pin";
@@ -110,6 +112,8 @@
     audioBackground: "dots",
     audioAutoVisualizer: true,
     chatZoom: 1,
+    smoothScrolling: false,
+    harborDemo: false,
     keybinds: DEFAULT_KEYBINDS
   };
   const SETTINGS_PREFS = [
@@ -311,6 +315,7 @@
 
   const app = {
     data: null,
+    realData: null,
     section: sectionFromHash(),
     loading: true,
     refreshing: false,
@@ -326,7 +331,7 @@
     prefs: readPrefs(),
     sidebarCollapsed: readSidebarCollapsed(),
     spawn: { open: false, busy: false, error: null, result: null, status: null, statusLoading: false, statusError: null, form: null, ui: null },
-    newChat: { provider: "deepai", model: "", effort: "", key: "", message: "", title: "", busy: false, error: null, touched: false },
+    newChat: { provider: window.HarborChatDefaults.DEFAULT_PROVIDER, model: "", effort: "", key: "", message: "", title: "", busy: false, error: null, touched: false },
     drawerOpen: false,
     navOpen: false,
     modelProvider: "all",
@@ -337,6 +342,24 @@
     connectionsSelected: null,
     update: { checking: false, applying: false, info: null, applyAvailable: false, confirmApply: false, message: "", tone: "" },
     dependencies: { loaded: false, loading: false, busy: false, data: null, error: "", message: "", tone: "" },
+    mcpServers: { loaded: false, loading: false, busy: false, data: null, error: "", message: "", tone: "", removeConfirm: "" },
+    slash: {
+      open: false,
+      input: null,
+      menu: null,
+      mode: "commands",
+      command: null,
+      query: "",
+      index: 0,
+      skills: [],
+      skillsLoaded: false,
+      skillsLoading: false,
+      skillsError: "",
+      mcps: [],
+      mcpsLoaded: false,
+      mcpsLoading: false,
+      mcpsError: ""
+    },
     treeController: null,
     treeHost: null,
     treeMeta: null,
@@ -533,9 +556,8 @@
       audioBackground: source.audioBackground === "visualizer" ? "visualizer" : "dots",
       audioAutoVisualizer: typeof source.audioAutoVisualizer === "boolean" ? source.audioAutoVisualizer : DEFAULT_PREFS.audioAutoVisualizer,
       chatZoom: normalizeChatZoom(source.chatZoom),
-      lastChat: isRecord(source.lastChat) && typeof source.lastChat.provider === "string"
-        ? { provider: source.lastChat.provider, model: textValue(source.lastChat.model), effort: textValue(source.lastChat.effort) }
-        : null,
+      smoothScrolling: typeof source.smoothScrolling === "boolean" ? source.smoothScrolling : DEFAULT_PREFS.smoothScrolling,
+      harborDemo: typeof source.harborDemo === "boolean" ? source.harborDemo : DEFAULT_PREFS.harborDemo,
       keybinds: keybinds
     };
   }
@@ -1862,7 +1884,7 @@
     return {
       root: {
         name: "Buffy",
-        role: "Orchestrator",
+        role: "Main AI",
         runtime: "Freebuff coding agent \u00b7 Harbor local runtime",
         host: window.location.host || "127.0.0.1:5573",
         cwd: cwd,
@@ -1921,8 +1943,8 @@
   function buildTreeView(view) {
     const intro = el("div", "tree-intro");
     const copy = el("div", "tree-intro-copy");
-    copy.appendChild(el("h2", "tree-intro-title", "Orchestration tree"));
-    copy.appendChild(el("p", "tree-intro-text", "Buffy runs this Harbor. The tree flows down from Buffy to each provider and its agents. Hover or tap a node for details and chat. Drag to pan. Scroll or pinch to zoom. Right-click a node to pin, rename, delete or chat via MCP. Idle nodes leave the tree after 45 minutes unless pinned."));
+    copy.appendChild(el("h2", "tree-intro-title", "Agent tree"));
+    copy.appendChild(el("p", "tree-intro-text", "Buffy is the main AI for this Harbor. The tree flows down from Buffy to each provider and its agents. Agents spawned from an active conversation branch out from that conversation, and agents spawned from another agent branch out from that agent. Hover or tap a node for details and chat. Drag to pan. Scroll or pinch to zoom. Right-click a node to pin, rename, delete or chat via MCP. Idle nodes leave the tree after 45 minutes unless pinned."));
     intro.appendChild(copy);
     app.treeMeta = el("div", "tree-meta");
     attr(app.treeMeta, "aria-label", "Tree summary");
@@ -2476,30 +2498,6 @@
     };
   }
 
-  function setUsageCustomBound(changed, rawValue) {
-    const today = usageTodayDayMs();
-    const current = usageCustomRange(false);
-    let start = current.startMs;
-    let end = current.endMs;
-    let picked = parseUsageDay(rawValue);
-    if (picked === null) { renderContent(); return; }
-    if (picked > today) picked = today;
-    const maxSpan = (USAGE_CUSTOM_MAX_DAYS - 1) * USAGE_DAY_MS;
-    if (changed === "start") {
-      start = picked;
-      if (end > today) end = today;
-      if (start > end) end = start;
-      if (end - start > maxSpan) start = end - maxSpan;
-    } else {
-      end = picked;
-      if (start > end) start = end;
-      if (end - start > maxSpan) start = end - maxSpan;
-    }
-    app.usageCustomStart = usageDayIso(start);
-    app.usageCustomEnd = usageDayIso(end);
-    renderContent();
-  }
-
   function usageSeriesProviders() {
     const series = dataRecord().usageSeries;
     return isRecord(series) && isRecord(series.providers) ? series.providers : {};
@@ -2752,7 +2750,8 @@
       const todayMs = usageTodayDayMs();
       const todayDay = usageDayIso(todayMs);
       const maxSpan = (USAGE_CUSTOM_MAX_DAYS - 1) * USAGE_DAY_MS;
-      const customBar = el("div", "usage-custom-range");
+      const customBar = el("form", "usage-custom-range");
+      customBar.noValidate = true;
       const fromField = el("label", "usage-date-field");
       fromField.appendChild(el("span", "usage-date-label", "From"));
       const fromInput = el("input", "usage-date-input");
@@ -2761,7 +2760,6 @@
       fromInput.max = todayDay;
       fromInput.min = usageDayIso(todayMs - maxSpan);
       fromInput.setAttribute("aria-label", "Custom range start date");
-      fromInput.addEventListener("change", function () { setUsageCustomBound("start", fromInput.value); });
       fromField.appendChild(fromInput);
       const toField = el("label", "usage-date-field");
       toField.appendChild(el("span", "usage-date-label", "To"));
@@ -2771,11 +2769,50 @@
       toInput.max = todayDay;
       toInput.min = usageDayIso(todayMs - maxSpan);
       toInput.setAttribute("aria-label", "Custom range end date");
-      toInput.addEventListener("change", function () { setUsageCustomBound("end", toInput.value); });
       toField.appendChild(toInput);
+      const errorNode = el("p", "usage-custom-error");
+      errorNode.hidden = true;
+      errorNode.setAttribute("role", "alert");
+      const clearError = function () {
+        errorNode.hidden = true;
+        errorNode.textContent = "";
+        fromInput.removeAttribute("aria-invalid");
+        toInput.removeAttribute("aria-invalid");
+      };
+      const showError = function (message, input) {
+        errorNode.hidden = false;
+        errorNode.textContent = message;
+        if (input) {
+          input.setAttribute("aria-invalid", "true");
+          input.focus();
+        }
+      };
+      fromInput.addEventListener("input", clearError);
+      toInput.addEventListener("input", clearError);
+      customBar.addEventListener("submit", function (event) {
+        event.preventDefault();
+        const start = parseUsageDay(fromInput.value);
+        const end = parseUsageDay(toInput.value);
+        if (start === null) { showError("Enter a valid From date (YYYY-MM-DD).", fromInput); return; }
+        if (end === null) { showError("Enter a valid To date (YYYY-MM-DD).", toInput); return; }
+        if (start > todayMs) { showError("The From date cannot be after today.", fromInput); return; }
+        if (end > todayMs) { showError("The To date cannot be after today.", toInput); return; }
+        if (start > end) { showError("From must be on or before To.", fromInput); return; }
+        if (end - start > maxSpan) { showError("Choose a range of " + USAGE_CUSTOM_MAX_DAYS + " days or less.", fromInput); return; }
+        const nextStart = usageDayIso(start);
+        const nextEnd = usageDayIso(end);
+        if (nextStart === app.usageCustomStart && nextEnd === app.usageCustomEnd) { clearError(); return; }
+        app.usageCustomStart = nextStart;
+        app.usageCustomEnd = nextEnd;
+        renderContent();
+      });
       customBar.appendChild(fromField);
       customBar.appendChild(toField);
+      const applyButton = el("button", "btn btn-sm usage-date-apply", "Apply");
+      applyButton.type = "submit";
+      customBar.appendChild(applyButton);
       customBar.appendChild(el("span", "usage-custom-summary", customRange.label + " \u00b7 UTC days"));
+      customBar.appendChild(errorNode);
       panel.appendChild(customBar);
     }
 
@@ -4158,6 +4195,7 @@
 
   function isChatProvider(providerId) {
     const id = textValue(providerId).toLowerCase();
+    if (demoActive() && window.HarborDemo && window.HarborDemo.isDemoProvider(id)) return true;
     return isBuiltinChatProvider(id) || Boolean(customChatProviderInfo(id));
   }
 
@@ -4204,18 +4242,14 @@
     };
   }
 
-  function rememberChatSelection(providerId, modelId, effortId) {
-    if (!isChatProvider(providerId) || !textValue(modelId)) return;
-    app.prefs.lastChat = { provider: providerId, model: textValue(modelId), effort: textValue(effortId) };
-    savePrefs();
-  }
-
   function currentNewChatSelection() {
     const useChosen = app.newChat.touched === true;
     const providers = chatProviderOptions();
-    const firstProvider = (providers[0] && providers[0].id) || "";
-    const chosen = useChosen && chatProviderSelectable(app.newChat.provider) ? textValue(app.newChat.provider).toLowerCase() : "";
-    const provider = chosen || firstProvider || "deepai";
+    const provider = window.HarborChatDefaults.pickProvider(
+      useChosen ? app.newChat.provider : "",
+      providers.map(function (item) { return item.id; }),
+      chatProviderSelectable
+    );
     const defaults = defaultChatSelection(provider);
     const options = chatModelOptions(provider);
     let model = (useChosen && app.newChat.model) || defaults.model;
@@ -4228,19 +4262,14 @@
 
 
   function chatProviderOptions() {
-    const seen = new Set();
-    const list = [];
-    function add(providerId) {
-      const id = textValue(providerId);
-      if (!chatProviderSelectable(id) || seen.has(id)) return;
-      seen.add(id);
-      list.push({ id: id, name: providerMeta(id).name });
-    }
-    stateProviders().forEach(function (provider) { add(provider && provider.id); });
-    catalogProviders().forEach(function (provider) { add(provider && provider.id); });
-    SETTINGS_PREFS.forEach(function (provider) { add(provider.id); });
-    customChatProviders().forEach(function (provider) { add(provider.id); });
-    return list;
+    const ids = [];
+    SETTINGS_PREFS.forEach(function (provider) { ids.push(provider.id); });
+    stateProviders().forEach(function (provider) { ids.push(provider && provider.id); });
+    catalogProviders().forEach(function (provider) { ids.push(provider && provider.id); });
+    customChatProviders().forEach(function (provider) { ids.push(provider.id); });
+    return window.HarborChatDefaults.orderProviderIds(ids)
+      .filter(chatProviderSelectable)
+      .map(function (id) { return { id: id, name: providerMeta(id).name }; });
   }
 
   function unifiedChatModels() {
@@ -4292,7 +4321,6 @@
     app.newChat.model = model;
     app.newChat.effort = effort;
     app.newChat.touched = true;
-    rememberChatSelection(provider, model, effort);
     return { provider: provider, model: model, effort: effort };
   }
 
@@ -4693,6 +4721,38 @@
     return attach;
   }
 
+  function pendingNewChatConversation(selection, message, attachments) {
+    const now = new Date().toISOString();
+    const provider = isChatProvider(selection.provider) ? selection.provider : "deepai";
+    return {
+      id: "pending-new-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7),
+      provider: provider,
+      providerName: chatProviderLabel(provider),
+      title: textValue(message).replace(/\s+/g, " ").slice(0, 64) || "New chat",
+      model: selection.model || "",
+      modelName: chatModelName(provider, selection.model) || selection.model || "",
+      effort: selection.effort || null,
+      status: "starting",
+      running: true,
+      pending: true,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+      lastMessage: "",
+      lastMessageAt: null,
+      messageCount: 1,
+      messages: [{ id: "local-" + Date.now(), role: "user", text: message, attachments: Array.isArray(attachments) ? attachments : [], createdAt: now, streaming: false }],
+      activityItems: [],
+      activity: null,
+      changedFiles: [],
+      sessionInfo: null,
+      cwd: null,
+      link: provider === "freebuff" ? "freebuff://open" : null,
+      chatUrl: provider === "freebuff" ? "freebuff://open" : null,
+      source: provider === "deepai" ? "DeepAI Code local state" : provider === "freebuff" ? "Freebuff CLI local chat" : provider === "opencode" ? "OpenCode CLI" : chatProviderLabel(provider) + " API"
+    };
+  }
+
   function placeholderConversation(result, message, attachments) {
     const now = new Date().toISOString();
     const resultProvider = textValue(result.provider).toLowerCase();
@@ -4728,6 +4788,7 @@
 
   async function submitNewChat(form) {
     if (app.newChat.busy) return;
+    closeChatSlashMenu();
     const requestId = (app.newChat.requestId = (app.newChat.requestId || 0) + 1);
     const messageInput = form.querySelector(".chat-new-message");
     const errorNode = form.querySelector(".chat-new-error");
@@ -4762,24 +4823,85 @@
       return;
     }
     const sentText = message || (attachments.length ? "Please review the attached files." : "");
+    if (demoActive() && window.HarborDemo) {
+      const created = window.HarborDemo.createConversation({ provider: selection.provider, model: selection.model, effort: selection.effort }, sentText, attachments);
+      app.newChat.busy = false;
+      app.newChat.message = "";
+      app.newChat.error = null;
+      app.newChat.title = "";
+      app.chat.pendingNewChat = null;
+      app.chat.provider = created.provider;
+      app.chat.threadId = created.id;
+      app.chat.conversation = created;
+      app.chat.error = null;
+      app.chat.localError = null;
+      app.chat.draft = "";
+      app.chat.attachments = [];
+      app.chat.attachmentTray = null;
+      app.chat.lastMessageCount = 0;
+      app.chat.lastConversationKey = "";
+      app.chat.followBottom = true;
+      if (app.section !== "chat") navigateTo("chat", false);
+      else renderContent();
+      loadConversations(true);
+      announce("Demo chat started.");
+      return;
+    }
+    const sentPreviews = new Map();
+    const sentIds = new Set(attachments.map(function (file) { return file.id; }));
+    (app.chat.attachments || []).forEach(function (item) {
+      if (item && item.id && sentIds.has(item.id) && item.previewUrl) sentPreviews.set(item.id, item.previewUrl);
+    });
+    const pending = pendingNewChatConversation(selection, sentText, attachments);
+    const restoreAttachments = function () {
+      app.chat.attachments = attachments.map(function (file) {
+        return { localId: "restore-" + file.id, id: file.id, name: file.name || "file", size: file.size || 0, mime: file.mime || "application/octet-stream", status: "ready", error: "", previewUrl: sentPreviews.get(file.id) || "" };
+      });
+      app.chat.attachmentTray = null;
+    };
     app.newChat.busy = true;
     app.newChat.message = "";
-    if (messageInput) {
-      messageInput.value = "";
-      messageInput.disabled = true;
-      autoGrowComposer(messageInput, 36, 160);
-    }
-    if (submit) { submit.disabled = true; submit.classList.add("is-busy"); }
-    if (errorNode) errorNode.hidden = true;
+    app.chat.fetchSeq = (app.chat.fetchSeq || 0) + 1;
+    app.chat.fetching = false;
+    app.chat.modelVersion = 0;
+    app.chat.detailState = {};
+    app.chat.provider = selection.provider;
+    app.chat.threadId = pending.id;
+    app.chat.pendingNewChat = pending;
+    app.chat.conversation = pending;
+    app.chat.error = null;
+    app.chat.localError = null;
+    app.chat.draft = "";
+    app.chat.modelError = null;
+    app.chat.modelBusy = false;
+    app.chat.modelBusyText = "";
+    app.chat.sending = false;
+    app.chat.attachmentTray = null;
+    app.chat.queueEditingId = null;
+    app.chat.queueEditDraft = null;
+    app.chat.sessionOpen = false;
+    app.chat.listOpen = false;
+    app.chat.followBottom = true;
+    app.chat.lastScrollTop = 0;
+    app.chat.lastMessageCount = 0;
+    app.chat.lastConversationKey = "";
+    clearChatAttachments();
+    cancelChatBottomScroll();
+    if (app.section !== "chat") navigateTo("chat", false);
+    else renderContent();
+    announce("Starting chat.");
+    const stillViewing = function () {
+      return app.chat.pendingNewChat === pending && app.chat.conversation === pending;
+    };
     try {
       const result = await requestJSON(CHAT_NEW_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         timeoutMs: 180000,
         body: JSON.stringify({
-          provider: app.newChat.provider,
-          model: app.newChat.model,
-          effort: app.newChat.effort,
+          provider: selection.provider,
+          model: selection.model,
+          effort: selection.effort,
           message: message,
           title: title,
           attachments: attachments
@@ -4788,41 +4910,69 @@
       if (!result || result.ok !== true) throw new Error(firstString(result && result.error, result && result.message) || "Could not start the chat.");
       if (app.newChat.requestId !== requestId) return;
       app.newChat.busy = false;
-      if (messageInput) messageInput.disabled = false;
-      app.newChat.message = "";
-      app.newChat.title = "";
-      app.newChat.error = null;
-      rememberChatSelection(selection.provider, selection.model, selection.effort);
-      app.chat.provider = result.provider;
-      app.chat.threadId = result.threadId;
-      clearChatAttachments();
-      app.chat.conversation = placeholderConversation(result, sentText, attachments);
-      app.chat.error = null;
-      app.chat.localError = null;
-      app.chat.draft = "";
-      app.chat.modelError = null;
-      app.chat.modelBusy = false;
-      app.chat.modelBusyText = "";
-      announce(result.message || "Chat started.");
-      if (app.section === "chat") renderContent();
+      if (messageInput && messageInput.isConnected) messageInput.disabled = false;
+      const viewing = stillViewing();
+      if (app.chat.pendingNewChat === pending) app.chat.pendingNewChat = null;
+      if (viewing) {
+        app.newChat.message = "";
+        app.newChat.title = "";
+        app.newChat.error = null;
+        app.chat.provider = result.provider || selection.provider;
+        app.chat.threadId = result.threadId;
+        app.chat.conversation = placeholderConversation(result, sentText, attachments);
+        app.chat.conversation.createdAt = pending.createdAt;
+        app.chat.error = null;
+        app.chat.localError = null;
+        app.chat.draft = "";
+        app.chat.modelError = null;
+        app.chat.modelBusy = false;
+        app.chat.modelBusyText = "";
+        app.chat.lastMessageCount = 0;
+        app.chat.lastConversationKey = "";
+        announce(result.message || "Chat started.");
+        if (app.section === "chat") renderContent();
+        window.setTimeout(function () {
+          const current = app.chat.conversation;
+          if (current && app.chat.provider === current.provider && app.chat.threadId === result.threadId) refreshChat(true);
+        }, 500);
+      } else {
+        announce(result.message || "Chat started.");
+      }
       loadConversations(true);
-      window.setTimeout(function () { refreshChat(true); }, 350);
     } catch (error) {
       if (app.newChat.requestId !== requestId) return;
       app.newChat.busy = false;
-      app.newChat.error = errorMessage(error);
-      app.newChat.message = message;
-      if (messageInput && messageInput.isConnected) {
-        messageInput.disabled = false;
-        messageInput.value = message;
-        autoGrowComposer(messageInput, 36, 160);
+      const failure = errorMessage(error);
+      const viewing = stillViewing();
+      if (app.chat.pendingNewChat === pending) app.chat.pendingNewChat = null;
+      if (messageInput && messageInput.isConnected) messageInput.disabled = false;
+      if (viewing) {
+        app.newChat.error = failure;
+        app.newChat.message = message;
+        app.chat.provider = null;
+        app.chat.threadId = null;
+        app.chat.conversation = null;
+        app.chat.error = null;
+        app.chat.localError = null;
+        app.chat.draft = "";
+        app.chat.modelError = null;
+        app.chat.modelBusy = false;
+        app.chat.modelBusyText = "";
+        restoreAttachments();
+        if (app.section === "chat") renderContent();
+        announce("Could not start chat: " + failure);
+      } else {
+        if (app.section === "chat" && !app.chat.conversation && !app.chat.pendingNewChat) {
+          const input = app.chat.dom && app.chat.dom.input;
+          if (!app.newChat.message && (!input || !textValue(input.value))) {
+            app.newChat.error = failure;
+            app.newChat.message = message;
+            restoreAttachments();
+            renderContent();
+          }
+        }
+        announce("Could not start chat: " + failure);
       }
-      if (submit) { submit.disabled = false; submit.classList.remove("is-busy"); }
-      if (errorNode) {
-        errorNode.hidden = false;
-        errorNode.textContent = app.newChat.error;
-      }
-      announce("Could not start chat: " + app.newChat.error);
     }
   }
 
@@ -4870,6 +5020,532 @@
     }
     note.textContent = noteText;
     note.title = noteText;
+  }
+
+  function slashModeTitle(mode) {
+    if (mode === "skills") return "Skills";
+    if (mode === "mcps") return "MCP servers";
+    if (mode === "model") return "Models";
+    if (mode === "effort") return "Effort";
+    return "Commands";
+  }
+
+  function slashEffortDescription(effort) {
+    const labels = {
+      off: "No extra thinking",
+      minimal: "Minimal thinking",
+      low: "Low thinking",
+      medium: "Medium thinking",
+      high: "High thinking",
+      xhigh: "Extra-high thinking",
+      max: "Maximum thinking"
+    };
+    return labels[effort] || "Thinking effort";
+  }
+
+  function slashCurrentTarget() {
+    const conversation = app.chat.conversation;
+    if (conversation && !conversation.pending) {
+      return {
+        active: true,
+        provider: textValue(conversation.provider),
+        model: textValue(conversation.model),
+        effort: textValue(conversation.effort)
+      };
+    }
+    const selection = currentNewChatSelection();
+    return { active: false, provider: selection.provider, model: selection.model, effort: selection.effort };
+  }
+
+  function slashSkillEntries() {
+    return (app.slash.skills || []).map(function (skill) {
+      const name = textValue(skill && skill.name);
+      if (!name) return null;
+      return {
+        kind: "skill",
+        id: "skill:" + (textValue(skill.id) || name),
+        token: "Skill",
+        title: name,
+        description: textValue(skill.description) || "Installed skill",
+        name: name
+      };
+    }).filter(Boolean);
+  }
+
+  function slashMcpEntries() {
+    return (app.slash.mcps || []).map(function (server) {
+      const name = textValue(server && server.name);
+      if (!name) return null;
+      const kind = textValue(server.kind).toLowerCase();
+      let detail = "MCP server";
+      if (kind === "stdio") detail = "Local command" + (server.command ? " \u00b7 " + textValue(server.command) : "");
+      else if (kind === "http") detail = "HTTP" + (server.url ? " \u00b7 " + textValue(server.url) : "");
+      if (server.managed) detail += " \u00b7 Managed by Harbor";
+      if (server.enabled === false) detail += " \u00b7 Disabled";
+      return {
+        kind: "mcp",
+        id: "mcp:" + name,
+        token: "MCP",
+        title: name,
+        description: detail,
+        name: name
+      };
+    }).filter(Boolean);
+  }
+
+  function slashModelEntries() {
+    const target = slashCurrentTarget();
+    return unifiedChatModels().map(function (item) {
+      const label = textValue(item.label) || textValue(item.model);
+      const providerName = textValue(item.providerName) || textValue(item.provider);
+      return {
+        kind: "model",
+        id: "model:" + textValue(item.key),
+        token: providerName || "Model",
+        title: label,
+        description: providerName + " \u00b7 " + textValue(item.model),
+        current: target.provider === item.provider && target.model === item.model,
+        provider: item.provider,
+        providerName: providerName,
+        model: item.model
+      };
+    });
+  }
+
+  function slashEffortEntries() {
+    const target = slashCurrentTarget();
+    if (!isBuiltinChatProvider(target.provider)) return [];
+    const model = modelOption(target.provider, target.model);
+    const efforts = model && Array.isArray(model.efforts) && model.efforts.length
+      ? model.efforts.slice()
+      : ["low", "high", "max"];
+    return efforts.map(function (effort) {
+      const value = textValue(effort);
+      return {
+        kind: "effort",
+        id: "effort:" + value,
+        token: "Effort",
+        title: sentenceCase(value),
+        description: slashEffortDescription(value),
+        current: target.effort === value,
+        effort: value
+      };
+    });
+  }
+
+  function slashEntryList() {
+    const slash = app.slash;
+    const helper = window.HarborChatSlash;
+    if (!slash || !slash.input || !helper) return [];
+    if (slash.mode === "commands") {
+      const resolved = helper.resolveInput(slash.input.value);
+      if (!resolved || resolved.mode !== "commands") return [];
+      return (resolved.items || []).map(function (command) {
+        return {
+          kind: "command",
+          id: "command:" + command.name,
+          token: helper.commandText(command.name),
+          title: command.label,
+          description: command.description,
+          command: command
+        };
+      });
+    }
+    if (slash.mode === "skills") return helper.filterEntries(slashSkillEntries(), slash.query, ["name", "description"]);
+    if (slash.mode === "mcps") return helper.filterEntries(slashMcpEntries(), slash.query, ["name", "description"]);
+    if (slash.mode === "model") return helper.filterEntries(slashModelEntries(), slash.query, ["title", "description", "providerName", "model"]);
+    if (slash.mode === "effort") return helper.filterEntries(slashEffortEntries(), slash.query, ["title", "effort"]);
+    return [];
+  }
+
+  function loadSlashSkills(force) {
+    const slash = app.slash;
+    if (!slash || slash.skillsLoading) return;
+    if (!force && slash.skillsLoaded) return;
+    const hadData = slash.skillsLoaded;
+    slash.skillsLoading = true;
+    slash.skillsError = "";
+    if (!hadData && slash.open && slash.mode === "skills") paintChatSlashMenu();
+    requestJSON(SKILLS_URL).then(function (payload) {
+      if (!payload || payload.ok === false || !Array.isArray(payload.skills)) {
+        throw new Error(firstString(payload && payload.error, payload && payload.message) || "Could not load skills.");
+      }
+      slash.skills = payload.skills.map(function (skill) {
+        if (!skill || typeof skill !== "object") return null;
+        const name = textValue(skill.name);
+        if (!name) return null;
+        return { id: textValue(skill.id) || name, name: name, description: textValue(skill.description) };
+      }).filter(Boolean);
+      slash.skillsLoaded = true;
+    }).catch(function (error) {
+      if (!hadData || !slash.skillsLoaded) slash.skillsError = errorMessage(error) || "Could not load skills.";
+    }).finally(function () {
+      slash.skillsLoading = false;
+      if (slash.open && slash.mode === "skills") paintChatSlashMenu();
+    });
+  }
+
+  function loadSlashMcps(force) {
+    const slash = app.slash;
+    if (!slash || slash.mcpsLoading) return;
+    if (!force && slash.mcpsLoaded) return;
+    const hadData = slash.mcpsLoaded;
+    slash.mcpsLoading = true;
+    slash.mcpsError = "";
+    if (!hadData && slash.open && slash.mode === "mcps") paintChatSlashMenu();
+    requestJSON(MCP_SERVERS_URL).then(function (payload) {
+      if (!payload || payload.ok === false || !Array.isArray(payload.servers)) {
+        throw new Error(firstString(payload && payload.error, payload && payload.message) || "Could not load MCP servers.");
+      }
+      slash.mcps = payload.servers.map(function (server) {
+        if (!server || typeof server !== "object") return null;
+        const name = textValue(server.name);
+        if (!name) return null;
+        return {
+          name: name,
+          kind: textValue(server.kind),
+          command: textValue(server.command),
+          url: textValue(server.url),
+          managed: Boolean(server.managed),
+          enabled: server.enabled !== false
+        };
+      }).filter(Boolean);
+      slash.mcpsLoaded = true;
+    }).catch(function (error) {
+      if (!hadData || !slash.mcpsLoaded) slash.mcpsError = errorMessage(error) || "Could not load MCP servers.";
+    }).finally(function () {
+      slash.mcpsLoading = false;
+      if (slash.open && slash.mode === "mcps") paintChatSlashMenu();
+    });
+  }
+
+  function attachChatSlashMenu(form, input) {
+    const menu = el("div", "chat-slash-menu");
+    menu.id = "chatSlashMenu";
+    menu.hidden = true;
+    attr(menu, "role", "listbox");
+    attr(menu, "aria-label", "Slash commands");
+    form.appendChild(menu);
+    app.slash.open = false;
+    app.slash.input = input;
+    app.slash.menu = menu;
+    app.slash.mode = "commands";
+    app.slash.command = null;
+    app.slash.query = "";
+    app.slash.index = 0;
+    attr(input, "aria-controls", "chatSlashMenu");
+    attr(input, "aria-autocomplete", "list");
+    attr(input, "aria-expanded", "false");
+    return menu;
+  }
+
+  function closeChatSlashMenu() {
+    const slash = app.slash;
+    if (!slash) return;
+    slash.open = false;
+    slash.mode = "commands";
+    slash.command = null;
+    slash.query = "";
+    slash.index = 0;
+    if (slash.menu) {
+      slash.menu.hidden = true;
+      slash.menu.replaceChildren();
+    }
+    if (slash.input) {
+      attr(slash.input, "aria-expanded", "false");
+      slash.input.removeAttribute("aria-activedescendant");
+    }
+  }
+
+  function focusComposerInput(input) {
+    if (!input) return;
+    try {
+      input.focus({ preventScroll: true });
+    } catch (error) {
+      try { input.focus(); } catch (ignored) { /* ignore */ }
+    }
+    if (typeof input.setSelectionRange === "function") {
+      try { input.setSelectionRange(input.value.length, input.value.length); } catch (error) { /* ignore */ }
+    }
+  }
+
+  function setComposerValue(input, value) {
+    if (!input) return;
+    input.value = value;
+    if (input.classList.contains("chat-new-message")) {
+      app.newChat.message = value;
+      autoGrowComposer(input, 36, 160);
+    } else {
+      app.chat.draft = value;
+      updateChatComposerState();
+    }
+  }
+
+  function paintChatSlashMenu() {
+    const slash = app.slash;
+    if (!slash || !slash.menu || !slash.input || !slash.menu.isConnected) return;
+    if (!slash.open) {
+      slash.menu.hidden = true;
+      slash.input.removeAttribute("aria-activedescendant");
+      return;
+    }
+    const items = slashEntryList();
+    slash.items = items;
+    const maxIndex = Math.max(0, items.length - 1);
+    if (slash.index > maxIndex) slash.index = maxIndex;
+    if (slash.index < 0) slash.index = 0;
+    const menu = slash.menu;
+    menu.replaceChildren();
+    menu.hidden = false;
+
+    if (slash.mode !== "commands") {
+      const head = el("div", "chat-slash-head");
+      const back = el("button", "chat-slash-back");
+      back.type = "button";
+      back.appendChild(el("span", "chat-slash-chevron", "\u2039"));
+      back.appendChild(el("span", "", "Commands"));
+      back.addEventListener("mousedown", function (event) { event.preventDefault(); });
+      back.addEventListener("click", function () {
+        setComposerValue(slash.input, "/");
+        slash.mode = "commands";
+        slash.command = null;
+        slash.query = "";
+        slash.index = 0;
+        updateChatSlashMenu(slash.input);
+        focusComposerInput(slash.input);
+      });
+      head.appendChild(back);
+      head.appendChild(el("span", "chat-slash-title", slashModeTitle(slash.mode)));
+      menu.appendChild(head);
+    }
+
+    let statusText = "";
+    let statusError = false;
+    if (slash.mode === "skills") {
+      if (slash.skillsLoading && !slash.skillsLoaded) statusText = "Loading skills\u2026";
+      else if (slash.skillsError) { statusText = slash.skillsError; statusError = true; }
+      else if (!items.length) {
+        statusText = slash.query
+          ? "No skills match \"" + slash.query + "\"."
+          : "No installed skills found in ~/.agents/skills.";
+      }
+    } else if (slash.mode === "mcps") {
+      if (slash.mcpsLoading && !slash.mcpsLoaded) statusText = "Loading MCP servers\u2026";
+      else if (slash.mcpsError) { statusText = slash.mcpsError; statusError = true; }
+      else if (!items.length) {
+        statusText = slash.query
+          ? "No MCP servers match \"" + slash.query + "\"."
+          : "No MCP servers configured in Harbor.";
+      }
+    } else if (!items.length) {
+      if (slash.mode === "model") statusText = slash.query ? "No models match \"" + slash.query + "\"." : "No models available.";
+      else if (slash.mode === "effort") statusText = slash.query ? "No effort levels match \"" + slash.query + "\"." : "No effort levels available for this model.";
+      else statusText = "No matching commands.";
+    }
+
+    if (statusText) {
+      const status = el("p", "chat-slash-status" + (statusError ? " is-error" : ""), statusText);
+      status.setAttribute("role", "status");
+      menu.appendChild(status);
+    } else if (items.length) {
+      const list = el("div", "chat-slash-list");
+      items.forEach(function (item, index) {
+        const active = index === slash.index;
+        const button = el("button", "chat-slash-item" + (active ? " is-active" : "") + (item.current ? " is-current" : ""));
+        button.type = "button";
+        button.id = "chatSlashOption-" + index;
+        attr(button, "role", "option");
+        attr(button, "aria-selected", String(active));
+        if (item.current) attr(button, "aria-current", "true");
+        button.appendChild(el("span", "chat-slash-token", item.token || ""));
+        const copy = el("span", "chat-slash-copy");
+        const nameLine = el("span", "chat-slash-name-line");
+        nameLine.appendChild(el("span", "chat-slash-name", item.title || item.token || ""));
+        if (item.current) nameLine.appendChild(el("span", "chat-slash-current", "Current"));
+        copy.appendChild(nameLine);
+        if (item.description) copy.appendChild(el("span", "chat-slash-desc", item.description));
+        button.appendChild(copy);
+        button.addEventListener("mousedown", function (event) { event.preventDefault(); });
+        button.addEventListener("mouseenter", function () {
+          if (slash.index === index) return;
+          slash.index = index;
+          const nodes = menu.querySelectorAll(".chat-slash-item");
+          nodes.forEach(function (node, nodeIndex) {
+            node.classList.toggle("is-active", nodeIndex === index);
+            attr(node, "aria-selected", String(nodeIndex === index));
+          });
+          attr(slash.input, "aria-activedescendant", "chatSlashOption-" + index);
+        });
+        button.addEventListener("click", function () { chooseChatSlashItem(item); });
+        list.appendChild(button);
+      });
+      menu.appendChild(list);
+    }
+
+    attr(slash.input, "aria-expanded", "true");
+    if (items.length) attr(slash.input, "aria-activedescendant", "chatSlashOption-" + slash.index);
+    else slash.input.removeAttribute("aria-activedescendant");
+  }
+
+  function updateChatSlashMenu(input) {
+    const slash = app.slash;
+    const helper = window.HarborChatSlash;
+    if (!slash || !input || slash.input !== input || !helper) return;
+    const resolved = helper.resolveInput(input.value);
+    if (!resolved || (resolved.mode === "commands" && !(resolved.items && resolved.items.length))) {
+      closeChatSlashMenu();
+      return;
+    }
+    const previousMode = slash.mode;
+    slash.open = true;
+    slash.mode = resolved.mode;
+    slash.command = resolved.command || null;
+    slash.query = resolved.query || "";
+    if (previousMode !== slash.mode) slash.index = 0;
+    if (slash.mode === "skills" && (previousMode !== "skills" || !slash.skillsLoaded)) loadSlashSkills(true);
+    if (slash.mode === "mcps" && (previousMode !== "mcps" || !slash.mcpsLoaded)) loadSlashMcps(true);
+    paintChatSlashMenu();
+  }
+
+  function chooseSlashModel(item) {
+    const conversation = app.chat.conversation;
+    if (conversation && !conversation.pending) {
+      switchChatModel(item.provider, item.model);
+      return;
+    }
+    const prior = currentNewChatSelection();
+    const effort = item.provider === prior.provider ? prior.effort : defaultChatSelection(item.provider).effort;
+    const picked = adoptChatSelection(item.provider, item.model, effort);
+    announce("Model set to " + (textValue(picked.model) || textValue(item.model)) + ".");
+    const select = document.querySelector(".chatgpt-home-model");
+    if (select) {
+      select.value = chatModelKey(picked.provider, picked.model, "");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    } else if (app.section === "chat") {
+      renderContent();
+    }
+  }
+
+  function chooseSlashEffort(item) {
+    const conversation = app.chat.conversation;
+    if (conversation && !conversation.pending) {
+      changeChatModel(conversation.model, item.effort);
+      return;
+    }
+    const prior = currentNewChatSelection();
+    adoptChatSelection(prior.provider, prior.model, item.effort);
+    announce("Effort set to " + sentenceCase(item.effort) + ".");
+    const select = document.querySelector(".chatgpt-home-effort");
+    if (select) {
+      select.value = item.effort;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      if (typeof refreshSelectControl === "function") refreshSelectControl(select);
+    }
+  }
+
+  function executeSlashAction(action) {
+    const slash = app.slash;
+    const input = slash && slash.input;
+    if (!input) return;
+    setComposerValue(input, "");
+    closeChatSlashMenu();
+    if (action === "agents") {
+      openSpawnDialog();
+      return;
+    }
+    if (action === "new") {
+      openNewChatHome();
+      return;
+    }
+    if (action === "clear") {
+      clearChatAttachments();
+      renderChatAttachments();
+      focusComposerInput(input);
+      announce("Message box cleared.");
+    }
+  }
+
+  function chooseChatSlashItem(item) {
+    const slash = app.slash;
+    const input = slash && slash.input;
+    if (!item || !input) return;
+    if (item.kind === "command") {
+      const command = item.command;
+      if (command.submenu) {
+        setComposerValue(input, "/" + command.name + " ");
+        slash.open = true;
+        slash.mode = command.submenu;
+        slash.command = command;
+        slash.query = "";
+        slash.index = 0;
+        if (command.submenu === "skills") loadSlashSkills(true);
+        else if (command.submenu === "mcps") loadSlashMcps(true);
+        paintChatSlashMenu();
+        focusComposerInput(input);
+        return;
+      }
+      executeSlashAction(command.action);
+      return;
+    }
+    if (item.kind === "skill") {
+      setComposerValue(input, "Use the " + item.name + " skill: ");
+      closeChatSlashMenu();
+      focusComposerInput(input);
+      return;
+    }
+    if (item.kind === "mcp") {
+      setComposerValue(input, "Use the " + item.name + " MCP server: ");
+      closeChatSlashMenu();
+      focusComposerInput(input);
+      return;
+    }
+    if (item.kind === "model") {
+      setComposerValue(input, "");
+      closeChatSlashMenu();
+      chooseSlashModel(item);
+      return;
+    }
+    if (item.kind === "effort") {
+      setComposerValue(input, "");
+      closeChatSlashMenu();
+      chooseSlashEffort(item);
+    }
+  }
+
+  function handleChatSlashKeydown(event, input) {
+    const slash = app.slash;
+    if (!slash || !slash.open || slash.input !== input) return false;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeChatSlashMenu();
+      return true;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const items = slashEntryList();
+      if (!items.length) return true;
+      slash.index = (slash.index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      paintChatSlashMenu();
+      const active = slash.menu ? slash.menu.querySelector(".chat-slash-item.is-active") : null;
+      if (active && typeof active.scrollIntoView === "function") {
+        try { active.scrollIntoView({ block: "nearest" }); } catch (error) { /* ignore */ }
+      }
+      return true;
+    }
+    if (event.key === "Tab" && !event.shiftKey) {
+      const items = slashEntryList();
+      if (!items.length) return false;
+      event.preventDefault();
+      chooseChatSlashItem(items[Math.min(slash.index, items.length - 1)]);
+      return true;
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      const items = slashEntryList();
+      if (items.length) chooseChatSlashItem(items[Math.min(slash.index, items.length - 1)]);
+      return true;
+    }
+    return false;
   }
 
   function buildNewChatPickers() {
@@ -4949,15 +5625,18 @@
       app.newChat.message = messageInput.value;
       autoGrowComposer(messageInput, 36, 160);
       if (errorNode && !errorNode.hidden) { errorNode.hidden = true; errorNode.textContent = ""; app.newChat.error = null; }
+      updateChatSlashMenu(messageInput);
     });
     messageInput.addEventListener("keydown", function (event) {
       if (event.isComposing || event.keyCode === 229) return;
+      if (handleChatSlashKeydown(event, messageInput)) return;
       if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
         form.requestSubmit();
       }
     });
     form.appendChild(messageInput);
+    attachChatSlashMenu(form, messageInput);
     const pickers = buildNewChatPickers();
     pickers.insertBefore(buildAudioBgToggleButton("chat-audio-toggle"), pickers.firstChild);
     form.appendChild(pickers);
@@ -4985,7 +5664,13 @@
   }
 
   function openNewChatHome(options) {
+    closeChatSlashMenu();
     const keepAttachments = Boolean(options && options.keepAttachments);
+    if (app.chat.pendingNewChat) {
+      app.chat.pendingNewChat = null;
+      app.newChat.requestId = (app.newChat.requestId || 0) + 1;
+      app.newChat.busy = false;
+    }
     app.chat.fetchSeq = (app.chat.fetchSeq || 0) + 1;
     app.chat.fetching = false;
     app.chat.modelVersion = 0;
@@ -5032,7 +5717,8 @@
     const builtin = isBuiltinChatProvider(provider);
     const customInfo = builtin ? null : customChatProviderInfo(provider);
     const customNotice = customInfo ? customInfo.modelsError : "";
-    const signature = [provider, model, effort, app.chat.modelBusy ? (app.chat.modelBusyText || "1") : "0", app.chat.modelError || "", customNotice].join("|");
+    const locked = Boolean(conversation.pending) || app.chat.modelBusy;
+    const signature = [provider, model, effort, locked ? (app.chat.modelBusyText || (conversation.pending ? "pending" : "1")) : "0", app.chat.modelError || "", customNotice].join("|");
     if (!force && domChat.modelSignature === signature) return;
     domChat.modelSignature = signature;
     const bar = domChat.modelBar;
@@ -5041,7 +5727,7 @@
     if (isChatProvider(provider)) {
       const selection = chatSelectionList(function (nextProvider, nextModel) { switchChatModel(nextProvider, nextModel); });
       const selectionSelect = selection.querySelector("select");
-      if (selectionSelect && app.chat.modelBusy) {
+      if (selectionSelect && locked) {
         selectionSelect.disabled = true;
         refreshSelectControl(selectionSelect);
       }
@@ -5054,6 +5740,7 @@
         effortSelect.title = "Effort";
         fillEffortSelect(effortSelect, provider, model, effort);
         effortSelect.addEventListener("change", function () { changeChatModel(model, effortSelect.value); });
+        if (locked) effortSelect.disabled = true;
         effortField.appendChild(effortSelect);
         bar.appendChild(effortField);
         refreshSelectControl(effortSelect);
@@ -5066,6 +5753,8 @@
         bar.appendChild(el("span", "chat-model-status", app.chat.modelBusyText || "Switching model…"));
       } else if (app.chat.modelError) {
         bar.appendChild(el("span", "chat-model-error", app.chat.modelError));
+      } else if (conversation.pending) {
+        bar.appendChild(el("span", "chat-model-hint", "Starting chat\u2026"));
       } else if (provider === "opencode" || provider === "freebuff" || !builtin) {
         bar.appendChild(el("span", "chat-model-hint", "Applies on the next message"));
       }
@@ -5197,6 +5886,7 @@
   function switchChatModel(providerId, modelId) {
     if (app.chat.modelBusy) return;
     const conversation = app.chat.conversation;
+    if (conversation && conversation.pending) return;
     const nextProvider = isChatProvider(providerId) ? providerId : "deepai";
     const nextModel = textValue(modelId);
     if (!nextModel) return;
@@ -5221,7 +5911,7 @@
 
   async function changeChatModel(model, effort) {
     const conversation = app.chat.conversation;
-    if (!conversation || app.chat.modelBusy || !textValue(model)) return;
+    if (!conversation || conversation.pending || app.chat.modelBusy || !textValue(model)) return;
     if (textValue(model) === textValue(conversation.model) && textValue(effort) === textValue(conversation.effort)) {
       renderChatModelBar(conversation, true);
       return;
@@ -5243,7 +5933,6 @@
       conversation.model = result.model || model;
       conversation.modelName = result.modelName || conversation.modelName || model;
       conversation.effort = result.effort || effort;
-      rememberChatSelection(conversation.provider, conversation.model, conversation.effort);
       app.chat.modelBusy = false;
       app.chat.modelBusyText = "";
       app.chat.error = null;
@@ -5468,15 +6157,18 @@
     input.addEventListener("input", function () {
       app.chat.draft = input.value;
       updateChatComposerState();
+      updateChatSlashMenu(input);
     });
     input.addEventListener("keydown", function (event) {
       if (event.isComposing || event.keyCode === 229) return;
+      if (handleChatSlashKeydown(event, input)) return;
       if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
         sendChatMessage();
       }
     });
     form.appendChild(input);
+    attachChatSlashMenu(form, input);
     const side = el("div", "chat-composer-side");
     const tools = el("div", "chat-composer-tools");
     const attach = buildChatAttachButton(fileInput);
@@ -5539,16 +6231,18 @@
     const attachments = app.chat.attachments || [];
     const hasFiles = attachments.some(function (item) { return item && item.status === "ready" && item.id; });
     const uploading = attachments.some(function (item) { return item && item.status === "uploading"; });
+    const pendingNew = Boolean(conversation && conversation.pending);
     const running = isConversationRunning(conversation) || app.chat.sending;
-    const canSend = Boolean(conversation) && !app.chat.modelBusy && !uploading && (Boolean(textValue(domChat.input.value)) || hasFiles);
+    const canSend = Boolean(conversation) && !pendingNew && !app.chat.modelBusy && !uploading && (Boolean(textValue(domChat.input.value)) || hasFiles);
     domChat.send.disabled = !canSend;
-    domChat.send.classList.toggle("is-queue", running && Boolean(conversation));
+    domChat.send.classList.toggle("is-queue", running && Boolean(conversation) && !pendingNew);
     const sendLabel = domChat.send.querySelector(".chat-send-label");
-    if (sendLabel) sendLabel.textContent = running ? "Queue" : "Send";
-    domChat.input.disabled = app.chat.modelBusy;
-    if (domChat.attachButton) domChat.attachButton.disabled = app.chat.modelBusy;
+    if (sendLabel) sendLabel.textContent = running && !pendingNew ? "Queue" : "Send";
+    domChat.input.disabled = app.chat.modelBusy || pendingNew;
+    if (domChat.input.disabled && app.slash.open && app.slash.input === domChat.input) closeChatSlashMenu();
+    if (domChat.attachButton) domChat.attachButton.disabled = app.chat.modelBusy || pendingNew;
     if (domChat.interrupt) {
-      domChat.interrupt.hidden = !(Boolean(conversation) && running);
+      domChat.interrupt.hidden = !(Boolean(conversation) && running && !pendingNew);
       domChat.interrupt.disabled = app.chat.queueBusy;
     }
     if (domChat.composerError) {
@@ -5588,6 +6282,166 @@
 
   function chatZoomLabel(value) {
     return Math.round(normalizeChatZoom(value) * 100) + "%";
+  }
+
+  // Smooth scrolling: velocity driven motion blur on every scroll area.
+  // blur px = scroll speed (px/ms) * INTENSITY, capped at MAX_BLUR.
+  // Slow scroll: small blur that fades in slowly. Fast scroll: stronger blur that reacts faster.
+  const MOTION_BLUR_MAX = 6;
+  const MOTION_BLUR_INTENSITY = 1.6;
+  const MOTION_BLUR_SMOOTH_SLOW = 0.1;
+  const MOTION_BLUR_SMOOTH_FAST = 0.32;
+  const MOTION_BLUR_MIN_STEP = 0.04;
+  const MOTION_BLUR_RESET_MS = 90;
+  const MOTION_BLUR_CLASS = "harbor-motion-blur";
+  const motionBlurState = new Map();
+  let smoothScrollBound = false;
+  let motionBlurReduced = false;
+
+  function motionBlurClear(state) {
+    if (state.timer) { window.clearTimeout(state.timer); state.timer = 0; }
+    if (state.raf) { window.cancelAnimationFrame(state.raf); state.raf = 0; }
+    if (state.el && state.el.classList) {
+      state.el.classList.remove(MOTION_BLUR_CLASS);
+      state.el.style.removeProperty("--motion-blur");
+    }
+  }
+
+  function motionBlurResetAll() {
+    motionBlurState.forEach(function (state) { motionBlurClear(state); });
+    motionBlurState.clear();
+  }
+
+  function motionBlurFrame(key) {
+    const state = motionBlurState.get(key);
+    if (!state) return;
+    state.raf = 0;
+    const strength = Math.min(1, Math.max(state.target, state.current) / MOTION_BLUR_MAX);
+    const smoothing = MOTION_BLUR_SMOOTH_SLOW + (MOTION_BLUR_SMOOTH_FAST - MOTION_BLUR_SMOOTH_SLOW) * strength;
+    state.current += (state.target - state.current) * smoothing;
+    const done = Math.abs(state.target - state.current) < MOTION_BLUR_MIN_STEP;
+    if (done) state.current = state.target;
+    if (state.current < 0.05) {
+      state.current = 0;
+      if (state.el && state.el.classList) {
+        state.el.classList.remove(MOTION_BLUR_CLASS);
+        state.el.style.removeProperty("--motion-blur");
+      }
+      // Keep the scroll position baseline so the next scroll event has velocity.
+      if (!state.el || !state.el.isConnected) motionBlurState.delete(key);
+      return;
+    }
+    state.el.style.setProperty("--motion-blur", state.current.toFixed(2) + "px");
+    state.el.classList.add(MOTION_BLUR_CLASS);
+    if (!done) {
+      state.raf = window.requestAnimationFrame(function () { motionBlurFrame(key); });
+    }
+  }
+
+  function motionBlurStart(key) {
+    const state = motionBlurState.get(key);
+    if (!state || state.raf) return;
+    state.raf = window.requestAnimationFrame(function () { motionBlurFrame(key); });
+  }
+
+  function motionBlurScrollTarget(event) {
+    const target = event.target;
+    if (!target || target === document || target === window) {
+      const scroller = document.scrollingElement || document.documentElement;
+      const el = document.querySelector(".main-content") || document.querySelector(".main") || document.getElementById("main") || document.body;
+      return { key: scroller, el: el, x: window.scrollX || 0, y: window.scrollY || 0 };
+    }
+    if (target.nodeType === 1 && target !== document.documentElement && target !== document.body) {
+      return { key: target, el: target, x: target.scrollLeft || 0, y: target.scrollTop || 0 };
+    }
+    return null;
+  }
+
+  function handleMotionBlurScroll(event) {
+    if (app.prefs.smoothScrolling !== true || motionBlurReduced) return;
+    const info = motionBlurScrollTarget(event);
+    if (!info || !info.el || !info.el.style) return;
+    const now = performance.now();
+    let state = motionBlurState.get(info.key);
+    if (!state) {
+      state = { el: info.el, x: info.x, y: info.y, time: now, current: 0, target: 0, raf: 0, timer: 0 };
+      motionBlurState.set(info.key, state);
+    }
+    state.el = info.el;
+    const dx = info.x - state.x;
+    const dy = info.y - state.y;
+    const elapsed = Math.max(now - state.time, 1);
+    const velocity = Math.sqrt(dx * dx + dy * dy) / elapsed;
+    state.target = Math.min(velocity * MOTION_BLUR_INTENSITY, MOTION_BLUR_MAX);
+    state.x = info.x;
+    state.y = info.y;
+    state.time = now;
+    if (state.timer) window.clearTimeout(state.timer);
+    const key = info.key;
+    state.timer = window.setTimeout(function () {
+      const live = motionBlurState.get(key);
+      if (!live) return;
+      live.timer = 0;
+      live.target = 0;
+      motionBlurStart(key);
+    }, MOTION_BLUR_RESET_MS);
+    motionBlurStart(key);
+  }
+
+  function applySmoothScrolling() {
+    const on = app.prefs.smoothScrolling === true;
+    const root = document.documentElement;
+    if (root) root.classList.toggle("harbor-smooth-scroll", on);
+    if (!smoothScrollBound) {
+      smoothScrollBound = true;
+      const query = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+      motionBlurReduced = Boolean(query && query.matches);
+      if (query) {
+        const onChange = function () { motionBlurReduced = query.matches; if (motionBlurReduced) motionBlurResetAll(); };
+        if (query.addEventListener) query.addEventListener("change", onChange);
+        else if (query.addListener) query.addListener(onChange);
+      }
+      document.addEventListener("scroll", handleMotionBlurScroll, { capture: true, passive: true });
+    }
+    if (!on) motionBlurResetAll();
+  }
+
+  function demoActive() {
+    return app.prefs.harborDemo === true && Boolean(window.HarborDemo && typeof window.HarborDemo.state === "function");
+  }
+
+  function applyHarborDemo() {
+    const on = demoActive();
+    if (on) {
+      if (!app.realData && app.data && !app.data.demo) app.realData = app.data;
+      try { app.data = window.HarborDemo.state(); } catch (error) { app.data = app.realData; }
+    } else if (app.realData) {
+      app.data = app.realData;
+    }
+    if (!on) app.realData = null;
+    app.chat.conversation = null;
+    app.chat.provider = null;
+    app.chat.threadId = null;
+    app.chat.error = null;
+    app.chat.localError = null;
+    app.chat.listError = null;
+    app.chat.loading = false;
+    app.chat.fetching = false;
+    app.chat.fetchSeq = (app.chat.fetchSeq || 0) + 1;
+    app.chat.lastMessageCount = 0;
+    app.chat.lastConversationKey = "";
+    app.chat.conversations = on && window.HarborDemo ? window.HarborDemo.conversations() : null;
+    app.newChat.error = null;
+    app.newChat.message = "";
+    app.newChat.busy = false;
+    app.usageProvider = "all";
+    app.agentProvider = "all";
+    app.agentFilter = "all";
+    app.modelProvider = "all";
+    app.renderedSignature = "";
+    renderAll();
+    loadState({ force: true, silent: true });
+    loadConversations(true);
   }
 
   function applyChatZoom(value) {
@@ -5864,7 +6718,13 @@
     attr(menu, "aria-label", "Chat actions");
     attr(menu, "tabindex", "-1");
     const head = el("div", "chat-menu-head");
-    head.appendChild(el("span", "chat-menu-title", "Chat actions"));
+    const kicker = el("span", "chat-menu-kicker");
+    const eq = el("span", "chat-menu-eq");
+    attr(eq, "aria-hidden", "true");
+    for (let index = 0; index < 4; index += 1) eq.appendChild(el("i"));
+    kicker.appendChild(eq);
+    kicker.appendChild(el("span", "chat-menu-title", "Chat actions"));
+    head.appendChild(kicker);
     const zoomChip = el("span", "chat-menu-zoom", chatZoomLabel(app.prefs.chatZoom));
     zoomChip.id = "chatMenuZoom";
     head.appendChild(zoomChip);
@@ -6585,6 +7445,18 @@
 
   async function loadConversations(force) {
     if (app.chat.loadingList && !force) return;
+    if (demoActive() && window.HarborDemo) {
+      app.chat.conversations = window.HarborDemo.conversations();
+      app.chat.listError = null;
+      app.chat.loadingList = false;
+      if (app.section === "chat") {
+        if (app.chat.dom && app.chat.dom.list) renderChatList();
+        else renderContent();
+      } else if (app.section === "agents" || app.section === "tree") {
+        renderContent();
+      }
+      return;
+    }
     app.chat.loadingList = true;
     app.chat.listError = null;
     try {
@@ -6620,6 +7492,15 @@
     app.chat.lastScrollTop = 0;
     cancelChatBottomScroll();
     if (app.section === "chat") renderContent();
+    if (demoActive() && window.HarborDemo) {
+      const demoConversation = window.HarborDemo.conversation(app.chat.provider, app.chat.threadId);
+      if (demoConversation) app.chat.conversation = demoConversation;
+      else app.chat.error = "Demo chat not found.";
+      app.chat.loading = false;
+      if (app.section === "chat") renderContent();
+      if (app.section === "chat" && app.chat.conversation) maybeDispatchQueue(app.chat.conversation);
+      return;
+    }
     try {
       const payload = await requestJSON(CHAT_URL + "?provider=" + encodeURIComponent(app.chat.provider) + "&id=" + encodeURIComponent(app.chat.threadId));
       if (!isRecord(payload)) throw new Error("The server sent unexpected chat data.");
@@ -6639,6 +7520,22 @@
     if (app.section !== "chat" || !app.chat.provider || !app.chat.threadId) return;
     if (app.chat.fetching && !force) return;
     if (!app.chat.conversation && !force) return;
+    if (app.chat.pendingNewChat && app.chat.conversation === app.chat.pendingNewChat) return;
+    if (demoActive() && window.HarborDemo) {
+      const fresh = window.HarborDemo.conversation(app.chat.provider, app.chat.threadId);
+      app.chat.fetching = false;
+      if (fresh) {
+        const previousDemo = app.chat.conversation;
+        app.chat.conversation = fresh;
+        app.chat.error = null;
+        if (app.section === "chat") {
+          if (!app.chat.dom || !app.chat.dom.main || !previousDemo) renderContent();
+          else updateChatDom(fresh);
+        }
+        maybeDispatchQueue(fresh);
+      }
+      return;
+    }
     const requestSeq = (app.chat.fetchSeq = (app.chat.fetchSeq || 0) + 1);
     const modelVersion = app.chat.modelVersion || 0;
     app.chat.fetching = true;
@@ -6983,11 +7880,12 @@
 
   async function sendChatMessage() {
     if (app.chat.modelBusy) return;
+    closeChatSlashMenu();
     const conversation = app.chat.conversation;
     const input = app.chat.dom && app.chat.dom.input;
     const message = textValue(input ? input.value : app.chat.draft);
     const attachments = readyChatAttachments();
-    if (!conversation || chatAttachmentsBusy() || (!message && !attachments.length)) return;
+    if (!conversation || conversation.pending || chatAttachmentsBusy() || (!message && !attachments.length)) return;
     if (isConversationRunning(conversation) || app.chat.sending) {
       queueChatMessage(conversation, message, attachments);
       return;
@@ -6998,7 +7896,7 @@
 
   async function submitChatMessage(conversation, message, attachments, options) {
     if (app.chat.sending) return false;
-    if (!conversation || (!message && !attachments.length)) return false;
+    if (!conversation || conversation.pending || (!message && !attachments.length)) return false;
     const opts = options || {};
     const fromQueue = Boolean(opts.fromQueue);
     const queuedItem = fromQueue ? (opts.queueItem || null) : null;
@@ -7039,12 +7937,14 @@
     updateChatDom(conversation, { forceScroll: !fromQueue || app.chat.followBottom !== false });
     renderChatQueue();
     try {
-      const result = await requestJSON(CHAT_SEND_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        timeoutMs: 120000,
-        body: JSON.stringify({ provider: conversation.provider, threadId: conversation.id, message: message, attachments: attachments })
-      });
+      const result = demoActive() && window.HarborDemo && window.HarborDemo.isDemoConversation(conversation)
+        ? await window.HarborDemo.sendMessage(conversation, message, attachments)
+        : await requestJSON(CHAT_SEND_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          timeoutMs: 120000,
+          body: JSON.stringify({ provider: conversation.provider, threadId: conversation.id, message: message, attachments: attachments })
+        });
       if (!result || result.ok !== true) throw new Error(firstString(result && result.error, result && result.message) || "The message was not accepted.");
       announce(fromQueue ? "Queued message sent." : "Message sent.");
       app.chat.sending = false;
@@ -7107,6 +8007,7 @@
     const nextProvider = textValue(provider).toLowerCase();
     const nextId = textValue(id);
     if (!nextProvider || !nextId) { openNewChatHome(); return; }
+    closeChatSlashMenu();
     app.chat.fetchSeq = (app.chat.fetchSeq || 0) + 1;
     app.chat.fetching = false;
     app.chat.modelVersion = 0;
@@ -7851,6 +8752,7 @@
   }
 
   function chatModelOptions(providerId) {
+    if (demoActive() && window.HarborDemo && window.HarborDemo.isDemoProvider(providerId)) return window.HarborDemo.modelsFor(providerId);
     const custom = customChatProviderInfo(providerId);
     if (custom) {
       const map = new Map();
@@ -8029,6 +8931,28 @@
     const musicRow = settingsField("Music widget", "Show the now-playing card. Drag its header to move it anywhere.", musicToggle);
     musicRow.classList.add("settings-music-row");
     section.appendChild(musicRow);
+    const smoothToggle = settingsCheckbox("prefSmoothScrolling");
+    smoothToggle.checked = app.prefs.smoothScrolling === true;
+    smoothToggle.addEventListener("change", function () {
+      app.prefs.smoothScrolling = smoothToggle.checked;
+      savePrefs();
+      applySmoothScrolling();
+      announce(smoothToggle.checked ? "Smooth scrolling on." : "Smooth scrolling off.");
+    });
+    const smoothRow = settingsField("Smooth scrolling", "Adds motion blur to content while you scroll.", smoothToggle);
+    smoothRow.classList.add("settings-smooth-row");
+    section.appendChild(smoothRow);
+    const demoToggle = settingsCheckbox("prefHarborDemo");
+    demoToggle.checked = app.prefs.harborDemo === true;
+    demoToggle.addEventListener("change", function () {
+      app.prefs.harborDemo = demoToggle.checked;
+      savePrefs();
+      applyHarborDemo();
+      announce(demoToggle.checked ? "HarborDemo on. Showing example data." : "HarborDemo off. Showing real local data.");
+    });
+    const demoRow = settingsField("HarborDemo", "Example setting: show fake stats, usage, agents, chats and tree for GPT, Claude, DeepSeek, Harness and Antigravity. Turn off to return to real local data.", demoToggle);
+    demoRow.classList.add("settings-demo-row");
+    section.appendChild(demoRow);
     return section;
   }
 
@@ -8909,6 +9833,542 @@
     }
   }
 
+  function mcpServerMeta(server) {
+    const info = isRecord(server) ? server : {};
+    const parts = [];
+    if (info.kind === "stdio") {
+      const command = textValue(info.command) || "command";
+      const argCount = Math.max(0, Number(info.argCount) || 0);
+      let line = "Local command: " + command;
+      if (argCount) line += " (" + argCount + (argCount === 1 ? " argument" : " arguments") + ")";
+      if (textValue(info.cwd)) line += " · folder: " + textValue(info.cwd);
+      parts.push(line);
+    } else if (info.kind === "http") {
+      parts.push("HTTP: " + (textValue(info.url) || "remote URL"));
+    } else {
+      parts.push("Unrecognized entry in mcp.json");
+    }
+    const envKeys = Array.isArray(info.envKeys) ? info.envKeys.filter(function (key) { return typeof key === "string" && key; }) : [];
+    const headerKeys = Array.isArray(info.headerKeys) ? info.headerKeys.filter(function (key) { return typeof key === "string" && key; }) : [];
+    if (envKeys.length) parts.push("Env: " + envKeys.join(", "));
+    if (headerKeys.length) parts.push("Headers: " + headerKeys.join(", "));
+    if (info.enabled === false) parts.push("Disabled");
+    return parts.join(" · ");
+  }
+
+  function paintMcpServersSection() {
+    const ui = dom.mcpUi;
+    if (!ui || !ui.list || !ui.list.isConnected) return;
+    const state = app.mcpServers;
+    const data = isRecord(state.data) ? state.data : null;
+    const servers = data && Array.isArray(data.servers) ? data.servers.filter(isRecord) : [];
+    ui.list.replaceChildren();
+    if (data) {
+      if (servers.length) {
+        const list = el("div", "mcp-server-list");
+        servers.forEach(function (server) {
+          const name = textValue(server.name);
+          if (!name) return;
+          const row = el("div", "mcp-server-row");
+          row.appendChild(el("span", "dependency-dot" + (server.enabled === false ? "" : " is-ready")));
+          const copy = el("div", "mcp-server-copy");
+          const nameLine = el("div", "dependency-name-line");
+          nameLine.appendChild(el("span", "dependency-name", name));
+          nameLine.appendChild(el("span", "dependency-state", server.managed ? "Managed by Harbor" : "In mcp.json"));
+          copy.appendChild(nameLine);
+          copy.appendChild(el("span", "mcp-server-meta", mcpServerMeta(server)));
+          row.appendChild(copy);
+          if (server.removable !== false) {
+            const remove = el("button", "btn btn-sm is-danger mcp-server-remove", state.removeConfirm === name ? "Confirm remove" : "Remove");
+            remove.type = "button";
+            remove.disabled = state.busy || state.loading;
+            remove.setAttribute("aria-label", state.removeConfirm === name ? "Confirm remove " + name : "Remove " + name);
+            remove.addEventListener("click", function () {
+              if (app.mcpServers.busy) return;
+              if (app.mcpServers.removeConfirm !== name) {
+                app.mcpServers.removeConfirm = name;
+                paintMcpServersSection();
+                return;
+              }
+              removeMcpServerEntry(name);
+            });
+            row.appendChild(remove);
+          }
+          list.appendChild(row);
+        });
+        ui.list.appendChild(list);
+      } else {
+        ui.list.appendChild(el("p", "mcp-servers-empty", "No MCP servers yet. Add one above to make its tools available to your agents."));
+      }
+      if (textValue(data.file)) ui.list.appendChild(el("p", "mcp-server-path", "Config file: " + textValue(data.file)));
+    }
+    const status = ui.status;
+    if (status) {
+      let note = "";
+      let tone = "";
+      if (state.message || state.error) {
+        const raw = state.message || state.error;
+        note = /^(Could not reach|Harbor server|Cannot reach|Failed to fetch|NetworkError|No response from the local server)|timed out/i.test(raw)
+          ? "Could not reach the Harbor server. Check that Harbor is running, then try again."
+          : raw;
+        tone = state.tone === "error" || state.error ? " is-error" : state.tone === "pending" ? " is-pending" : "";
+      } else if (state.loading && !data) {
+        note = "Loading MCP servers…";
+        tone = " is-pending";
+      }
+      status.hidden = !note;
+      status.className = "mcp-servers-status" + tone;
+      status.textContent = note;
+    }
+    if (ui.submit) ui.submit.disabled = state.busy || state.loading;
+    if (ui.reload) ui.reload.disabled = state.busy || state.loading;
+    if (ui.jsonImportButton) ui.jsonImportButton.disabled = state.busy || state.loading;
+  }
+
+  function syncMcpTypeFields() {
+    const ui = dom.mcpUi;
+    if (!ui) return;
+    const remote = Boolean(ui.type && ui.type.value === "http");
+    if (ui.stdioFields) ui.stdioFields.hidden = remote;
+    if (ui.httpFields) ui.httpFields.hidden = !remote;
+  }
+
+  function parseMcpPairs(raw, separator, example) {
+    const out = {};
+    const lines = String(raw || "").split(/\r?\n/);
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index].trim();
+      if (!line) continue;
+      const splitAt = line.indexOf(separator);
+      if (splitAt <= 0) return { error: "Line " + (index + 1) + ": use " + example + "." };
+      const key = line.slice(0, splitAt).trim();
+      const value = line.slice(splitAt + 1).trim();
+      if (!key) return { error: "Line " + (index + 1) + ": enter a name before the value." };
+      out[key] = value;
+    }
+    return { value: out };
+  }
+
+  function normalizeMcpServerName(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return "";
+    const name = trimmed.replace(/\s+/g, "-");
+    return /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(name) ? name : "";
+  }
+
+  function mcpConfigLooksLikeJson(text) {
+    const trimmed = String(text || "").trim();
+    if (!trimmed || trimmed[0] !== "{") return false;
+    if (/"mcpServers"\s*:/.test(trimmed)) return true;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return isRecord(parsed) && (isRecord(parsed.mcpServers) || typeof parsed.command === "string" || typeof parsed.url === "string");
+    } catch (error) {
+      return /"(command|url)"\s*:/.test(trimmed);
+    }
+  }
+
+  function parseMcpJsonConfig(raw, fallbackName) {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(String(raw || "").trim());
+    } catch (error) {
+      return { error: "That JSON config is not valid. Paste the whole config from the setup guide, including { and }." };
+    }
+    if (!isRecord(parsed)) return { error: "Paste a JSON config that contains mcpServers." };
+    let source = null;
+    if (isRecord(parsed.mcpServers)) {
+      source = parsed.mcpServers;
+    } else if (typeof parsed.command === "string" || typeof parsed.url === "string") {
+      const fallback = normalizeMcpServerName(fallbackName || "");
+      if (!fallback) return { error: "Add a server name in the Name field, then try again." };
+      source = {};
+      source[fallback] = parsed;
+    } else {
+      return { error: "No mcpServers found in that JSON config." };
+    }
+    const entries = [];
+    for (const [rawName, value] of Object.entries(source)) {
+      const name = normalizeMcpServerName(rawName);
+      if (!name) return { error: "Server name \"" + String(rawName || "") + "\" is not valid. Use letters, numbers, dashes or underscores." };
+      if (!isRecord(value)) return { error: "Server " + name + " is not a JSON object." };
+      if (typeof value.command === "string" && value.command.trim()) {
+        const rawArgs = Array.isArray(value.args) ? value.args : (typeof value.args === "string" && value.args.trim() ? [value.args] : []);
+        if (rawArgs.some(function (item) { return typeof item !== "string"; })) {
+          return { error: "Server " + name + ": each argument must be text." };
+        }
+        entries.push({
+          name: name,
+          type: "stdio",
+          command: value.command.trim(),
+          args: rawArgs.map(function (item) { return item.trim(); }).filter(Boolean),
+          ...(isRecord(value.env) ? { env: value.env } : {}),
+          ...(typeof value.cwd === "string" && value.cwd.trim() ? { cwd: value.cwd.trim() } : {})
+        });
+      } else if (typeof value.url === "string" && value.url.trim()) {
+        entries.push({
+          name: name,
+          type: "http",
+          url: value.url.trim(),
+          ...(isRecord(value.headers) ? { headers: value.headers } : {})
+        });
+      } else {
+        return { error: "Server " + name + " needs a command or a url." };
+      }
+    }
+    if (!entries.length) return { error: "That JSON config has no MCP servers." };
+    return { servers: entries };
+  }
+
+  function mcpStateWithResult(result) {
+    const prior = isRecord(app.mcpServers.data) ? app.mcpServers.data : {};
+    return {
+      ok: true,
+      file: textValue(result && result.file) || textValue(prior.file),
+      exists: true,
+      servers: Array.isArray(result && result.servers) ? result.servers : []
+    };
+  }
+
+  function mcpErrorText(error, fallback) {
+    const message = errorMessage(error) || fallback || "Could not change MCP servers.";
+    if (error && error.status === 404 && /not found/i.test(message)) {
+      return "This Harbor server does not have the MCP servers route yet. Restart Harbor and try again.";
+    }
+    return message;
+  }
+
+  function mcpDeepAiWarning(result) {
+    const sync = isRecord(result && result.deepai) ? result.deepai : null;
+    if (!sync || sync.ok !== false) return "";
+    return " Could not fully update DeepAI Code MCP config: " + (textValue(sync.error) || "unknown error") + ".";
+  }
+
+  async function addMcpServers(payloads, options) {
+    const state = app.mcpServers;
+    const ui = dom.mcpUi;
+    if (state.busy || !Array.isArray(payloads) || !payloads.length) return;
+    const opts = options || {};
+    const single = payloads.length === 1;
+    state.busy = true;
+    state.message = single ? "Adding MCP server " + textValue(payloads[0].name) + "…" : "Importing " + payloads.length + " MCP servers…";
+    state.tone = "pending";
+    state.removeConfirm = "";
+    paintMcpServersSection();
+    const added = [];
+    const failed = [];
+    let lastResult = null;
+    try {
+      for (const payload of payloads) {
+        try {
+          const result = await requestJSON(MCP_SERVERS_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+            timeoutMs: 20000
+          });
+          if (!isRecord(result) || result.ok === false) {
+            throw new Error(firstString(result && result.error, result && result.message) || "The server rejected the MCP server.");
+          }
+          lastResult = result;
+          added.push(textValue(result.server && result.server.name) || textValue(payload.name));
+        } catch (error) {
+          const detail = mcpErrorText(error, "Could not add the MCP server.");
+          failed.push(single ? detail : textValue(payload.name) + ": " + detail);
+        }
+      }
+      if (lastResult) {
+        state.data = mcpStateWithResult(lastResult);
+        state.loaded = true;
+        state.error = "";
+      }
+      if (added.length && !failed.length) {
+        state.tone = "success";
+        state.message = (single
+          ? "MCP server " + added[0] + " added. Restart DeepAI Code or the MCP client to load its tools."
+          : "Imported " + added.length + " MCP servers: " + added.join(", ") + ". Restart DeepAI Code or the MCP client to load their tools.") + mcpDeepAiWarning(lastResult);
+        if (opts.clearForm && ui && ui.form) {
+          ui.form.reset();
+          if (ui.jsonImportArea) ui.jsonImportArea.value = "";
+          if (ui.jsonImportBox) ui.jsonImportBox.open = false;
+          syncMcpTypeFields();
+          refreshSelectControl(ui.type);
+          ui.name.focus();
+        } else if (opts.clearJson && ui) {
+          if (ui.jsonImportArea) ui.jsonImportArea.value = "";
+          if (ui.jsonImportBox) ui.jsonImportBox.open = false;
+        }
+        announce(state.message);
+      } else if (failed.length) {
+        state.tone = "error";
+        state.message = added.length
+          ? "Added " + added.join(", ") + ". Could not add " + failed.join("; ")
+          : (failed.length === 1 ? failed[0] : "Could not add: " + failed.join("; "));
+        announce(state.message);
+      }
+    } finally {
+      state.busy = false;
+      paintMcpServersSection();
+    }
+  }
+
+  async function importMcpJsonFromField() {
+    const ui = dom.mcpUi;
+    if (!ui || app.mcpServers.busy) return;
+    const raw = ui.jsonImportArea ? ui.jsonImportArea.value : "";
+    if (!raw.trim()) {
+      app.mcpServers.message = "Paste a JSON config first.";
+      app.mcpServers.tone = "error";
+      paintMcpServersSection();
+      if (ui.jsonImportArea && typeof ui.jsonImportArea.focus === "function") ui.jsonImportArea.focus();
+      announce(app.mcpServers.message);
+      return;
+    }
+    const parsed = parseMcpJsonConfig(raw, ui.name ? ui.name.value.trim() : "");
+    if (parsed.error) {
+      app.mcpServers.message = parsed.error;
+      app.mcpServers.tone = "error";
+      paintMcpServersSection();
+      if (ui.jsonImportArea && typeof ui.jsonImportArea.focus === "function") ui.jsonImportArea.focus();
+      announce(parsed.error);
+      return;
+    }
+    await addMcpServers(parsed.servers, { clearJson: true });
+  }
+
+  async function loadMcpServers(force) {
+    const state = app.mcpServers;
+    if (state.loading) return;
+    if (state.loaded && !force && state.data) {
+      paintMcpServersSection();
+      return;
+    }
+    state.loading = true;
+    state.error = "";
+    if (force) {
+      state.message = "";
+      state.tone = "";
+      state.removeConfirm = "";
+    }
+    paintMcpServersSection();
+    try {
+      const payload = await requestJSON(MCP_SERVERS_URL);
+      if (!isRecord(payload)) throw new Error("Harbor sent unexpected MCP server data.");
+      if (payload.ok === false) throw new Error(firstString(payload.error, payload.message) || "Could not load MCP servers.");
+      state.data = payload;
+      state.loaded = true;
+    } catch (error) {
+      state.error = mcpErrorText(error, "Could not load MCP servers.");
+    } finally {
+      state.loading = false;
+      paintMcpServersSection();
+    }
+  }
+
+  async function submitMcpServer() {
+    const ui = dom.mcpUi;
+    if (!ui || app.mcpServers.busy) return;
+    const state = app.mcpServers;
+    const type = ui.type.value === "http" ? "http" : "stdio";
+    const fail = function (text, control) {
+      state.message = text;
+      state.tone = "error";
+      paintMcpServersSection();
+      if (control && typeof control.focus === "function") control.focus();
+      announce(text);
+    };
+    if (type === "stdio" && mcpConfigLooksLikeJson(ui.args.value)) {
+      const parsed = parseMcpJsonConfig(ui.args.value, ui.name.value.trim());
+      if (parsed.error) { fail(parsed.error, ui.args); return; }
+      await addMcpServers(parsed.servers, { clearForm: true });
+      return;
+    }
+    const rawName = ui.name.value.trim();
+    if (!rawName) { fail("Enter an MCP server name.", ui.name); return; }
+    const name = normalizeMcpServerName(rawName);
+    if (!name) { fail("Use letters, numbers, dashes or underscores for the name. Spaces become dashes.", ui.name); return; }
+    let payload = null;
+    if (type === "http") {
+      const url = ui.url.value.trim();
+      if (!url) { fail("Enter the server URL.", ui.url); return; }
+      if (!/^https?:\/\//i.test(url)) { fail("Use a URL that starts with http:// or https://.", ui.url); return; }
+      const headers = parseMcpPairs(ui.headers.value, ":", "Name: value");
+      if (headers.error) { fail(headers.error, ui.headers); return; }
+      payload = { name: name, type: "http", url: url, headers: headers.value };
+    } else {
+      const command = ui.command.value.trim();
+      if (!command) { fail("Enter the command that starts the server.", ui.command); return; }
+      const args = ui.args.value.split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
+      const env = parseMcpPairs(ui.env.value, "=", "KEY=value");
+      if (env.error) { fail(env.error, ui.env); return; }
+      payload = { name: name, type: "stdio", command: command, args: args, env: env.value, cwd: ui.cwd.value.trim() };
+    }
+    await addMcpServers([payload], { clearForm: true });
+  }
+
+  async function removeMcpServerEntry(name) {
+    const state = app.mcpServers;
+    if (state.busy) return;
+    state.busy = true;
+    state.removeConfirm = "";
+    state.message = "Removing " + name + "…";
+    state.tone = "pending";
+    paintMcpServersSection();
+    try {
+      const result = await requestJSON(MCP_SERVERS_URL + "/" + encodeURIComponent(name), {
+        method: "DELETE",
+        timeoutMs: 20000
+      });
+      if (!isRecord(result) || result.ok === false) {
+        throw new Error(firstString(result && result.error, result && result.message) || "The server rejected the change.");
+      }
+      state.data = mcpStateWithResult(result);
+      state.error = "";
+      state.message = "MCP server " + (textValue(result.removed) || name) + " removed from Harbor and mcp.json. Restart DeepAI Code or the MCP client so it can no longer connect to it." + mcpDeepAiWarning(result);
+      state.tone = "success";
+      announce(state.message);
+    } catch (error) {
+      state.message = mcpErrorText(error, "Could not remove the MCP server.");
+      state.tone = "error";
+      announce(state.message);
+    } finally {
+      state.busy = false;
+      paintMcpServersSection();
+    }
+  }
+
+  function buildMcpServersSection() {
+    const section = el("section", "settings-card settings-mcp-servers");
+    section.setAttribute("aria-labelledby", "mcpServersTitle");
+    const head = el("div", "drawer-section-head");
+    const title = el("h3", "setting-label", "MCP servers");
+    title.id = "mcpServersTitle";
+    head.appendChild(title);
+    head.appendChild(el("p", "drawer-intro", "Add extra MCP tools for your agents. Harbor saves servers in ~/.agents/mcp.json and adds them to DeepAI Code (DSH and Pi). Only add servers you trust. Restart DeepAI Code or the MCP client after you add or remove a server."));
+    section.appendChild(head);
+    const body = el("div", "mcp-servers-body");
+    const form = el("form", "mcp-server-form");
+    form.noValidate = true;
+    const makeField = function (labelText, control, hintText) {
+      const field = el("div", "form-field");
+      const label = el("label", "", labelText);
+      label.htmlFor = control.id;
+      field.appendChild(label);
+      field.appendChild(control);
+      if (hintText) field.appendChild(el("span", "field-hint", hintText));
+      return field;
+    };
+    const makeInput = function (id, name, placeholder) {
+      const input = el("input");
+      input.type = "text";
+      input.id = id;
+      input.name = name;
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.placeholder = placeholder;
+      return input;
+    };
+    const makeTextarea = function (id, name, placeholder, rows) {
+      const area = el("textarea");
+      area.id = id;
+      area.name = name;
+      area.rows = rows;
+      area.spellcheck = false;
+      area.placeholder = placeholder;
+      return area;
+    };
+    const nameInput = makeInput("mcpServerName", "name", "filesystem");
+    nameInput.maxLength = 48;
+    form.appendChild(makeField("Name", nameInput, "Letters, numbers, dashes or underscores. Spaces become dashes. harbor and freebuff are managed by Harbor."));
+    const typeSelect = el("select");
+    typeSelect.id = "mcpServerType";
+    typeSelect.name = "type";
+    [["stdio", "Local command (stdio)"], ["http", "Remote URL (HTTP)"]].forEach(function (item) {
+      const option = el("option", "", item[1]);
+      option.value = item[0];
+      typeSelect.appendChild(option);
+    });
+    form.appendChild(makeField("Type", typeSelect, ""));
+    const stdioFields = el("div", "mcp-server-fields");
+    const commandInput = makeInput("mcpServerCommand", "command", "npx");
+    stdioFields.appendChild(makeField("Command", commandInput, "The program that starts the server, such as npx or cmd.exe. Put options in Arguments."));
+    const argsInput = makeTextarea("mcpServerArgs", "args", "-y\n@modelcontextprotocol/server-filesystem\nC:\\projects", 3);
+    stdioFields.appendChild(makeField("Arguments (optional)", argsInput, "One argument per line. Spaces inside a line stay together. You can also paste a full JSON config here."));
+    const envInput = makeTextarea("mcpServerEnv", "env", "GITHUB_TOKEN=your-token", 2);
+    stdioFields.appendChild(makeField("Environment variables (optional)", envInput, "One KEY=value per line. Values are saved in mcp.json and never shown here."));
+    const cwdInput = makeInput("mcpServerCwd", "cwd", "C:\\projects");
+    stdioFields.appendChild(makeField("Working folder (optional)", cwdInput, "Folder where the server starts."));
+    form.appendChild(stdioFields);
+    const httpFields = el("div", "mcp-server-fields");
+    const urlInput = makeInput("mcpServerUrl", "url", "https://example.com/mcp");
+    urlInput.type = "url";
+    urlInput.autocomplete = "url";
+    httpFields.appendChild(makeField("URL", urlInput, "The remote MCP server address. Use its streamable HTTP endpoint."));
+    const headersInput = makeTextarea("mcpServerHeaders", "headers", "Authorization: Bearer your-token", 2);
+    httpFields.appendChild(makeField("Headers (optional)", headersInput, "One Name: value per line. Values are saved in mcp.json and never shown here."));
+    form.appendChild(httpFields);
+    const actions = el("div", "mcp-server-form-actions");
+    const submit = el("button", "btn btn-sm mcp-server-submit", "Add MCP server");
+    submit.type = "submit";
+    const reload = el("button", "btn btn-sm mcp-server-reload", "Reload");
+    reload.type = "button";
+    reload.addEventListener("click", function () { loadMcpServers(true); });
+    actions.appendChild(submit);
+    actions.appendChild(reload);
+    form.appendChild(actions);
+    const jsonImportBox = el("details", "mcp-json-import");
+    jsonImportBox.appendChild(el("summary", "mcp-json-import-summary", "Paste JSON config"));
+    jsonImportBox.appendChild(el("p", "mcp-json-import-hint", "Paste a server config from a setup guide. Harbor reads the mcpServers entries and adds them."));
+    const jsonImportArea = makeTextarea("mcpServerJson", "jsonConfig", '{\n  "mcpServers": {\n    "server_name": {\n      "command": "npx",\n      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/folder"]\n    }\n  }\n}', 5);
+    jsonImportArea.setAttribute("aria-label", "MCP JSON config");
+    jsonImportBox.appendChild(jsonImportArea);
+    const jsonImportActions = el("div", "mcp-server-form-actions");
+    const jsonImportButton = el("button", "btn btn-sm mcp-json-import-btn", "Import JSON");
+    jsonImportButton.type = "button";
+    jsonImportButton.addEventListener("click", importMcpJsonFromField);
+    jsonImportActions.appendChild(jsonImportButton);
+    jsonImportBox.appendChild(jsonImportActions);
+    const status = el("p", "mcp-servers-status");
+    status.hidden = true;
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    const list = el("div", "mcp-servers-list");
+    list.id = "mcpServersList";
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      submitMcpServer(form);
+    });
+    typeSelect.addEventListener("change", syncMcpTypeFields);
+    body.appendChild(form);
+    body.appendChild(jsonImportBox);
+    body.appendChild(status);
+    body.appendChild(list);
+    section.appendChild(body);
+    dom.mcpUi = {
+      form: form,
+      jsonImportBox: jsonImportBox,
+      jsonImportArea: jsonImportArea,
+      jsonImportButton: jsonImportButton,
+      name: nameInput,
+      type: typeSelect,
+      command: commandInput,
+      args: argsInput,
+      env: envInput,
+      cwd: cwdInput,
+      url: urlInput,
+      headers: headersInput,
+      stdioFields: stdioFields,
+      httpFields: httpFields,
+      submit: submit,
+      reload: reload,
+      status: status,
+      list: list
+    };
+    syncMcpTypeFields();
+    paintMcpServersSection();
+    return section;
+  }
+
   function buildSettingsView(view) {
     dom.connectionsBody = null;
     dom.connectionsRail = null;
@@ -8920,6 +10380,7 @@
     dom.securityBody = null;
     dom.dependenciesBody = null;
     dom.dependenciesButton = null;
+    dom.mcpUi = null;
     const page = el("div", "settings-page");
     const intro = el("div", "settings-page-head");
     intro.appendChild(el("h2", "settings-page-title", "Settings"));
@@ -8937,6 +10398,10 @@
     if (connectionsCard) connectionsCard.after(dependencies);
     else if (footnote) page.insertBefore(dependencies, footnote);
     else page.appendChild(dependencies);
+    const mcpServers = buildMcpServersSection();
+    if (dependencies.parentNode) dependencies.after(mcpServers);
+    else if (footnote) page.insertBefore(mcpServers, footnote);
+    else page.appendChild(mcpServers);
     [themes, updates, prefs, keybinds].forEach(function (section) {
       if (footnote) page.insertBefore(section, footnote);
       else page.appendChild(section);
@@ -8953,6 +10418,7 @@
     renderDrawer();
     renderSecuritySettings(page);
     loadDependencies(true);
+    loadMcpServers(true);
     if (!app.providers) loadProviders();
   }
 
@@ -9179,7 +10645,13 @@
       try {
         const payload = await requestJSON(STATE_URL);
         if (!isRecord(payload)) throw new Error("The server sent unexpected data.");
-        app.data = payload;
+        if (demoActive() && window.HarborDemo) {
+          app.realData = payload;
+          app.data = window.HarborDemo.state() || payload;
+        } else {
+          app.realData = null;
+          app.data = payload;
+        }
         app.error = null;
         return true;
       } catch (error) {
@@ -9937,6 +11409,16 @@
     }
   }
 
+  function activeSpawnParent() {
+    if (app.section !== "chat") return "";
+    const provider = textValue(app.chat && app.chat.provider).toLowerCase();
+    const conversation = app.chat && app.chat.conversation;
+    const threadId = textValue(app.chat && app.chat.threadId)
+      || textValue(conversation && (conversation.threadId || conversation.id));
+    if (!provider || !threadId) return "";
+    return provider + ":" + threadId;
+  }
+
   async function submitSpawn() {
     if (app.spawn.busy) return;
     const form = app.spawn.form || spawnFormFromPrefs();
@@ -9956,6 +11438,8 @@
     updateSpawnUi();
     try {
       const body = { provider: provider, prompt: promptValue };
+      const parent = activeSpawnParent();
+      if (parent) body.parent = parent;
       if (provider === "deepai") {
         body.count = count;
         body.model = form.model;
@@ -10077,6 +11561,14 @@
   }
 
   function bindEvents() {
+    document.addEventListener("pointerdown", function (event) {
+      const slash = app.slash;
+      if (!slash || !slash.open) return;
+      const target = event.target && event.target.closest ? event.target : null;
+      if (target && slash.menu && slash.menu.contains(target)) return;
+      if (target && slash.input && (target === slash.input || slash.input.contains(target))) return;
+      closeChatSlashMenu();
+    });
     document.addEventListener("click", function (event) {
       const target = event.target && event.target.closest ? event.target : null;
       if (target && target.closest(".chat-title-input")) return;
@@ -10563,6 +12055,7 @@
     hydrateIcons();
     applyTheme(app.theme, false);
     applyChatZoom(app.prefs.chatZoom);
+    applySmoothScrolling();
     applySidebarState();
     applyMusicWidgetSetting();
     setupMusicWidgetDrag();

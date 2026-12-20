@@ -151,6 +151,18 @@ test('fresh server: auth gate, custom provider setup, and custom chat over HTTP'
     HARBOR_MCP_CALLS: path.join(tempRoot, 'mcp-calls.txt'),
   };
 
+  const deepaiUserData = path.join(homeDir, '.deepai-code', 'userdata');
+  const demoSkillDir = path.join(homeDir, '.agents', 'skills', 'demo');
+  fs.mkdirSync(demoSkillDir, { recursive: true });
+  fs.writeFileSync(path.join(demoSkillDir, 'SKILL.md'), '---\nname: Demo Skill\ndescription: Does demo things.\n---\n# Demo\n');
+  const dshFile = path.join(deepaiUserData, 'deepai', 'dsh', 'cordis.patch.yml');
+  const piFile = path.join(deepaiUserData, 'deepai', 'pi', 'deepai', 'mcp.json');
+  fs.mkdirSync(path.dirname(dshFile), { recursive: true });
+  fs.mkdirSync(path.dirname(piFile), { recursive: true });
+  fs.writeFileSync(dshFile, "- insert:\n    - id: mcp-freebuff\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: freebuff\n        transport: stdio\n        command: \"node\"\n");
+  const externalFreebuff = { command: 'node', args: ['serve'], description: 'Keep me', exposure: 'deferred', timeout: 900 };
+  fs.writeFileSync(piFile, `${JSON.stringify({ mcpServers: { freebuff: externalFreebuff } }, null, 2)}\n`);
+
   const pinResult = spawnSync(process.execPath, ['scripts/set-pin.mjs'], {
     cwd: ROOT,
     env: { ...childEnv, HARBOR_PIN: PIN },
@@ -209,6 +221,14 @@ test('fresh server: auth gate, custom provider setup, and custom chat over HTTP'
   assert.equal(dependenciesBody.autoInstall, false);
   assert.equal(dependenciesBody.skill.installed, false);
   assert.equal(dependenciesBody.skill.mcpConfigPath, path.join(homeDir, '.agents', 'mcp.json'));
+
+  const skillsResponse = await fetch(`${base}/api/skills`, { headers: authHeaders });
+  assert.equal(skillsResponse.status, 200);
+  const skillsBody = await skillsResponse.json();
+  assert.equal(skillsBody.ok, true);
+  assert.deepEqual(skillsBody.skills, [{ id: 'demo', name: 'Demo Skill', description: 'Does demo things.' }]);
+  const skillsLocked = await fetch(`${base}/api/skills`);
+  assert.equal(skillsLocked.status, 401);
 
   const providersResponse = await fetch(`${base}/api/providers`, { headers: authHeaders });
   const providersText = await providersResponse.text();
@@ -315,6 +335,84 @@ test('fresh server: auth gate, custom provider setup, and custom chat over HTTP'
   });
   assert.equal(titled.status, 200, JSON.stringify(titled.body));
   assert.equal(titled.body.title, 'HTTP custom chat');
+
+  const mcpListBefore = await fetch(`${base}/api/mcp/servers`, { headers: authHeaders });
+  assert.equal(mcpListBefore.status, 200);
+  const mcpListBeforeBody = await mcpListBefore.json();
+  assert.equal(mcpListBeforeBody.ok, true);
+  assert.deepEqual(mcpListBeforeBody.servers, []);
+  assert.equal(mcpListBeforeBody.presets, undefined);
+  assert.equal(mcpListBeforeBody.file, path.join(homeDir, '.agents', 'mcp.json'));
+
+  const mcpAdded = await post('/api/mcp/servers', {
+    name: 'filesystem',
+    type: 'stdio',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-filesystem'],
+    env: { FILESYSTEM_TOKEN: 'secret-env-value' },
+  });
+  assert.equal(mcpAdded.status, 200, JSON.stringify(mcpAdded.body));
+  assert.equal(mcpAdded.body.ok, true);
+  assert.equal(mcpAdded.body.server.name, 'filesystem');
+  assert.deepEqual(mcpAdded.body.server.envKeys, ['FILESYSTEM_TOKEN']);
+  assert.equal(JSON.stringify(mcpAdded.body).includes('secret-env-value'), false, 'env values should not be returned');
+  assert.equal(mcpAdded.body.deepai.ok, true, JSON.stringify(mcpAdded.body.deepai));
+
+  const mcpFile = path.join(homeDir, '.agents', 'mcp.json');
+  const savedMcp = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+  assert.deepEqual(savedMcp.mcpServers.filesystem.args, ['-y', '@modelcontextprotocol/server-filesystem']);
+  assert.equal(savedMcp.mcpServers.filesystem.env.FILESYSTEM_TOKEN, 'secret-env-value');
+  const dshAfterAdd = fs.readFileSync(dshFile, 'utf8');
+  assert.match(dshAfterAdd, /^\s*- id: mcp-filesystem$/m);
+  assert.match(dshAfterAdd, /^\s*serverName: filesystem$/m);
+  assert.equal((dshAfterAdd.match(/^\s*serverName: freebuff$/gm) || []).length, 1, 'external freebuff entry must stay single');
+  const piAfterAdd = JSON.parse(fs.readFileSync(piFile, 'utf8'));
+  assert.equal(piAfterAdd.mcpServers.filesystem.command, 'npx');
+  assert.deepEqual(piAfterAdd.mcpServers.freebuff, externalFreebuff, 'external Pi entry must stay unchanged');
+
+  const mcpHttpAdded = await post('/api/mcp/servers', {
+    name: 'docs',
+    type: 'http',
+    url: 'https://user:pass@example.com/mcp?token=secret-query',
+    headers: { Authorization: 'Bearer secret-header' },
+  });
+  assert.equal(mcpHttpAdded.status, 200, JSON.stringify(mcpHttpAdded.body));
+  assert.equal(mcpHttpAdded.body.server.url, 'https://example.com/mcp');
+  assert.equal(JSON.stringify(mcpHttpAdded.body).includes('secret-header'), false);
+  assert.equal(JSON.stringify(mcpHttpAdded.body).includes('secret-query'), false);
+  assert.equal(mcpHttpAdded.body.deepai.ok, true, JSON.stringify(mcpHttpAdded.body.deepai));
+  assert.match(fs.readFileSync(dshFile, 'utf8'), /^\s*serverName: docs$/m);
+  assert.equal(JSON.parse(fs.readFileSync(piFile, 'utf8')).mcpServers.docs.url, 'https://user:pass@example.com/mcp?token=secret-query');
+
+  const mcpDuplicate = await post('/api/mcp/servers', { name: 'filesystem', command: 'npx' });
+  assert.equal(mcpDuplicate.status, 409, JSON.stringify(mcpDuplicate.body));
+  const mcpReserved = await post('/api/mcp/servers', { name: 'harbor', command: 'npx' });
+  assert.equal(mcpReserved.status, 400, JSON.stringify(mcpReserved.body));
+  assert.match(mcpReserved.body.error, /managed by Harbor/);
+
+  const mcpListAfter = await (await fetch(`${base}/api/mcp/servers`, { headers: authHeaders })).json();
+  assert.deepEqual(mcpListAfter.servers.map((server) => server.name), ['docs', 'filesystem']);
+
+  const mcpRemoveHarbor = await fetch(`${base}/api/mcp/servers/harbor`, { method: 'DELETE', headers: authHeaders });
+  assert.equal(mcpRemoveHarbor.status, 400);
+  const mcpRemoved = await fetch(`${base}/api/mcp/servers/docs`, { method: 'DELETE', headers: authHeaders });
+  assert.equal(mcpRemoved.status, 200);
+  const mcpRemovedBody = await mcpRemoved.json();
+  assert.equal(mcpRemovedBody.removed, 'docs');
+  assert.deepEqual(mcpRemovedBody.servers.map((server) => server.name), ['filesystem']);
+  const savedAfterRemove = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+  assert.equal(savedAfterRemove.mcpServers.docs, undefined);
+  assert.equal(mcpRemovedBody.deepai.ok, true, JSON.stringify(mcpRemovedBody.deepai));
+  assert.doesNotMatch(fs.readFileSync(dshFile, 'utf8'), /serverName: docs/);
+  const piAfterRemove = JSON.parse(fs.readFileSync(piFile, 'utf8'));
+  assert.equal(piAfterRemove.mcpServers.docs, undefined);
+  assert.deepEqual(piAfterRemove.mcpServers.freebuff, externalFreebuff);
+  assert.equal(piAfterRemove.mcpServers.filesystem.command, 'npx');
+  const mcpRemovedAgain = await fetch(`${base}/api/mcp/servers/docs`, { method: 'DELETE', headers: authHeaders });
+  assert.equal(mcpRemovedAgain.status, 404);
+
+  const mcpLocked = await fetch(`${base}/api/mcp/servers`);
+  assert.equal(mcpLocked.status, 401);
 
   const conversations = await (await fetch(`${base}/api/conversations`, { headers: authHeaders })).json();
   const summary = conversations.conversations.find((entry) => entry.provider === 'custom-fake-openai' && entry.id === threadId);

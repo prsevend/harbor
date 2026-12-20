@@ -246,6 +246,9 @@ export function freebuffModelName(raw) {
 
 const RUNNING = new Set(['running', 'active', 'live', 'working', 'busy', 'in_progress', 'streaming', 'executing', 'thinking', 'starting', 'pending', 'queued', 'initializing', 'configured']);
 const TERMINAL = new Set(['completed', 'complete', 'done', 'failed', 'error', 'cancelled', 'canceled', 'stopped', 'closed']);
+// Freebuff puts this note in every in-flight checkpoint. It is only an error after the chat stops updating.
+const FREEBUFF_CHECKPOINT_MESSAGE = 'The session ended before this response completed. Partial progress has been preserved.';
+const FREEBUFF_ACTIVE_WINDOW_MS = 10 * 60 * 1000;
 
 function text(value, max = 300) {
   if (typeof value !== 'string') return '';
@@ -1490,6 +1493,9 @@ function freebuffRegistryStatus(match, nowMs = Date.now()) {
 }
 
 function freebuffChatStatus(chat, match, nowMs = Date.now()) {
+  if (chat && chat.checkpointError && !chat.error) {
+    return isRecentTimestamp(chat.updatedAt, nowMs, FREEBUFF_ACTIVE_WINDOW_MS) ? 'running' : 'error';
+  }
   const messages = Array.isArray(chat && chat.messages) ? chat.messages : [];
   let latestAssistant = null;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -1578,7 +1584,8 @@ function parseFreebuffChat(dir, project, chatId) {
   const metaStat = stats['chat-meta.json'];
   const titleStat = stats['chat-title.txt'];
   const runStateStat = stats['run-state.json'];
-  const cacheKey = `${messagesFile}|${messagesStat ? `${messagesStat.size}:${Math.round(messagesStat.mtimeMs)}` : 'none'}|${metaStat ? `${metaStat.size}:${Math.round(metaStat.mtimeMs)}` : 'none'}|${titleStat ? `${titleStat.size}:${Math.round(titleStat.mtimeMs)}` : 'none'}|${runStateStat ? `${runStateStat.size}:${Math.round(runStateStat.mtimeMs)}` : 'none'}`;
+  const logStat = stats['log.jsonl'];
+  const cacheKey = `${messagesFile}|${messagesStat ? `${messagesStat.size}:${Math.round(messagesStat.mtimeMs)}` : 'none'}|${metaStat ? `${metaStat.size}:${Math.round(metaStat.mtimeMs)}` : 'none'}|${titleStat ? `${titleStat.size}:${Math.round(titleStat.mtimeMs)}` : 'none'}|${runStateStat ? `${runStateStat.size}:${Math.round(runStateStat.mtimeMs)}` : 'none'}|${logStat ? `${logStat.size}:${Math.round(logStat.mtimeMs)}` : 'none'}`;
   const cached = freebuffCache.get(dir);
   if (cached && cached.key === cacheKey) return cached.value;
 
@@ -1715,14 +1722,36 @@ function parseFreebuffChat(dir, project, chatId) {
 
 
 
+  let lastTurnComplete = false;
+  if (Array.isArray(rawMessages)) {
+    for (let index = rawMessages.length - 1; index >= 0; index -= 1) {
+      const entry = rawMessages[index];
+      if (!entry || typeof entry !== 'object') continue;
+      const variant = text(entry.variant).toLowerCase();
+      if (variant === 'user') break;
+      if (variant === 'ai') {
+        lastTurnComplete = entry.isComplete === true;
+        break;
+      }
+    }
+  }
+
+  let checkpointError = null;
   if (!error && runState && runState.output && runState.output.type === 'error') {
     const message = text(runState.output.message, 800);
     const lastMessage = messages.length ? messages[messages.length - 1] : null;
     const replyAfterRunState = Boolean(lastMessage && lastMessage.role === 'assistant' && text(lastMessage.text))
       && Boolean(messagesStat && runStateStat && messagesStat.mtimeMs > runStateStat.mtimeMs);
-    if (message && !replyAfterRunState) error = { title: 'Freebuff error', message };
+    if (message) {
+      if (message === FREEBUFF_CHECKPOINT_MESSAGE) {
+        if (!lastTurnComplete) checkpointError = { title: 'Freebuff error', message };
+      } else if (!replyAfterRunState) {
+        error = { title: 'Freebuff error', message };
+      }
+    }
   }
   if (error) error.at = newest ? new Date(newest).toISOString() : null;
+  if (checkpointError) checkpointError.at = newest ? new Date(newest).toISOString() : null;
 
 
 
@@ -1776,6 +1805,7 @@ function parseFreebuffChat(dir, project, chatId) {
     lastMessageAt: lastVisible ? lastVisibleAt : lastThinkingAt,
     hasMessages: messages.length > 0,
     error,
+    checkpointError,
   };
   freebuffCache.set(dir, { key: cacheKey, value });
   return value;
@@ -1888,8 +1918,9 @@ function freebuffChatSummary(chat, match, settings, override = null) {
 
 
   const status = freebuffChatStatus(chat, match);
-  const error = status === 'error' && chat.error
-    ? { title: chat.error.title || 'Freebuff error', message: chat.error.message, at: chat.error.at || null }
+  const errorSource = chat.error || chat.checkpointError || null;
+  const error = status === 'error' && errorSource
+    ? { title: errorSource.title || 'Freebuff error', message: errorSource.message, at: errorSource.at || null }
     : null;
   return {
     id: chat.id,
@@ -1960,6 +1991,41 @@ function freebuffSummaries() {
       source: 'Freebuff MCP CLI',
       registryThreadId: item.threadId,
       conversationId: item.threadId,
+    });
+  }
+  const seenIds = new Set(out.map((item) => item.id));
+  for (const [key, override] of Object.entries(overrides)) {
+    if (!override || typeof override !== 'object' || override.pending !== true) continue;
+    if (!key.startsWith('freebuff:')) continue;
+    const id = key.slice('freebuff:'.length);
+    if (!id || seenIds.has(id)) continue;
+    const pendingAt = Date.parse(override.pendingAt || override.updatedAt || '');
+    if (!Number.isFinite(pendingAt) || nowMs - pendingAt > FREEBUFF_PENDING_LIST_MS) continue;
+    const pending = freebuffPendingConversation(id, override);
+    seenIds.add(id);
+    out.unshift({
+      id,
+      provider: 'freebuff',
+      providerName: 'Freebuff',
+      title: pending.title,
+      model: pending.model,
+      modelName: pending.modelName,
+      effort: pending.effort,
+      status: pending.status,
+      running: pending.running,
+      error: pending.error,
+      createdAt: pending.createdAt,
+      updatedAt: pending.updatedAt,
+      lastMessage: '',
+      lastMessageAt: null,
+      messageCount: pending.messageCount,
+      activity: null,
+      changedFiles: [],
+      link: 'freebuff://open',
+      chatUrl: 'freebuff://open',
+      source: 'Freebuff CLI local chat',
+      registryThreadId: null,
+      conversationId: id,
     });
   }
   out.sort((a, b) => (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0));
@@ -2079,6 +2145,58 @@ function freebuffMessageModel(history, override, assistantIndex, prior = {}, fal
   return { model, modelName, effort };
 }
 
+const FREEBUFF_PENDING_RUNNING_MS = 2 * 60 * 1000;
+const FREEBUFF_PENDING_LIST_MS = 15 * 60 * 1000;
+
+function freebuffPendingConversation(id, override) {
+  const pendingAt = Date.parse(override.pendingAt || override.updatedAt || '') || Date.now();
+  const active = Date.now() - pendingAt <= FREEBUFF_PENDING_RUNNING_MS;
+  const rawPending = typeof override.pendingMessage === 'string' ? override.pendingMessage : '';
+  const message = rawPending ? longText(rawPending, 12000) : '';
+  const title = text(override.title, 120) || (message ? text(message, 64) : 'New chat');
+  const model = text(override.model, 160);
+  const createdAt = new Date(pendingAt).toISOString();
+  const messages = message ? [{
+    id: `pending-user-${id}`,
+    role: 'user',
+    text: message,
+    createdAt,
+    streaming: false,
+  }] : [];
+  return {
+    id,
+    provider: 'freebuff',
+    providerName: 'Freebuff',
+    title,
+    model,
+    modelName: freebuffModelName(model) || model,
+    effort: text(override.effort, 20) || null,
+    status: active ? 'running' : 'error',
+    running: active,
+    error: active ? null : {
+      title: 'Freebuff error',
+      message: 'Freebuff did not start this chat. Start a new chat and try again.',
+      at: createdAt,
+    },
+    createdAt,
+    updatedAt: createdAt,
+    lastMessage: message ? text(message, 360) : '',
+    lastMessageAt: null,
+    messageCount: messages.length,
+    messages,
+    activityItems: [],
+    activity: null,
+    changedFiles: [],
+    sessionInfo: freebuffSessionInfo(null),
+    cwd: text(override.cwd, 500) || PROJECT_CWD,
+    link: 'freebuff://open',
+    chatUrl: 'freebuff://open',
+    source: 'Freebuff CLI local chat',
+    registryThreadId: null,
+    conversationId: id,
+  };
+}
+
 function freebuffConversation(id) {
   const settings = freebuffSettings();
   const registry = freebuffRegistry();
@@ -2088,7 +2206,11 @@ function freebuffConversation(id) {
   let match = chat ? mapping.byChat.get(chat.id) || null : null;
   if (!chat) {
     const item = mapping.entries.find((entry) => entry.threadId === id);
-    if (!item) return null;
+    if (!item) {
+      const pendingOverride = getChatOverride('freebuff', id);
+      if (pendingOverride && (pendingOverride.pending === true || pendingOverride.cwd)) return freebuffPendingConversation(id, pendingOverride);
+      return null;
+    }
     const status = RUNNING.has(item.status) ? freebuffRegistryStatus(item) : item.status;
     return {
       id,
@@ -4004,6 +4126,9 @@ export async function createChat(input) {
         effort: picked.effort,
         title,
         cwd,
+        pending: true,
+        pendingAt: new Date().toISOString(),
+        pendingMessage: longText(prompt, 12000),
         modelHistory: Array.isArray(existing.modelHistory) && existing.modelHistory.length
           ? existing.modelHistory
           : [{ model: resolved.model.id, modelName, effort: picked.effort, afterAssistantCount: 0, at: new Date().toISOString() }],

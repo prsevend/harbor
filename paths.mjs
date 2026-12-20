@@ -9,6 +9,10 @@ import { fileURLToPath } from 'node:url';
 
 const HARBOR_ROOT = path.dirname(fileURLToPath(import.meta.url));
 
+export function harborRootDir() {
+  return HARBOR_ROOT;
+}
+
 export function homePath(...segments) {
   return path.join(homedir(), ...segments);
 }
@@ -160,6 +164,10 @@ export function harborSkillSourceDir() {
   return path.join(HARBOR_ROOT, 'skills', 'harbor');
 }
 
+export function agentsSkillsDir() {
+  return envPath('HARBOR_SKILLS_DIR', homePath('.agents', 'skills'));
+}
+
 export function agentsMcpConfigPath() {
   return envPath('HARBOR_AGENTS_MCP', homePath('.agents', 'mcp.json'));
 }
@@ -200,6 +208,18 @@ export function freebuffLockPath() {
 
 export function deepaiDbPath() {
   return envPath('HARBOR_DEEPAI_DB', homePath('.deepai-code', 'userdata', 'statev2.sqlite'));
+}
+
+export function deepaiUserDataDir() {
+  return path.dirname(deepaiDbPath());
+}
+
+export function deepaiDshConfigPath() {
+  return path.join(deepaiUserDataDir(), 'deepai', 'dsh', 'cordis.patch.yml');
+}
+
+export function deepaiPiMcpConfigPath() {
+  return path.join(deepaiUserDataDir(), 'deepai', 'pi', 'deepai', 'mcp.json');
 }
 
 export function deepaiModelRatesPath() {

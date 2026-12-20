@@ -29,6 +29,10 @@ All `/api` routes except `/api/version`, the `/api/auth/*` endpoints and the loo
 | `/api/connections/test` | POST | Test one provider |
 | `/api/mcp/freebuff` | GET | Freebuff MCP bridge status, version, path and whether automatic install is on |
 | `/api/mcp/freebuff/install` | POST | Install the Freebuff MCP bridge with npm if it is missing |
+| `/api/skills` | GET | List installed skills from `~/.agents/skills` with name and description |
+| `/api/mcp/servers` | GET | List servers in `~/.agents/mcp.json` without env or header values |
+| `/api/mcp/servers` | POST | Add a stdio or HTTP MCP server |
+| `/api/mcp/servers/:name` | DELETE | Remove an MCP server that Harbor does not manage |
 | `/api/providers` | GET | All built-in and custom provider metadata, including inactive built-ins and custom model lists |
 | `/api/chat/upload` | POST | Upload one chat attachment (`?name=` plus raw body, 12MB max) to `data/uploads/` |
 | `/api/chat/send` | POST | Send a chat message, with optional `attachments` metadata |
@@ -69,3 +73,18 @@ An older build returns `/api/auth/status` as 404 or without `apiVersion`, which 
 - Custom provider checks request `GET {baseUrl}/models` with a bearer key when one is saved, and time out after 8 seconds.
 - `/api/providers` returns custom providers with `models`, `modelsError` and `modelsSource`; model lists are cached for five minutes.
 - Custom chat send and model switch calls use the same provider id and thread id as built-in chats. New custom chats get ids that start with `custom-`.
+
+## Installed skills
+
+`GET /api/skills` returns `{ ok, dir, skills }` for the folders in `~/.agents/skills` (`HARBOR_SKILLS_DIR`). Each skill has `id`, `name` and `description`, read from the `SKILL.md` frontmatter. The description falls back to the first paragraph when frontmatter has no description. Hidden folders and folders without `SKILL.md` are skipped. The chat `/skills` slash command uses this list.
+
+## Managing MCP servers
+
+`GET /api/mcp/servers` returns the servers in `~/.agents/mcp.json` (`HARBOR_AGENTS_MCP`): `{ ok, file, exists, servers }`. Each server summary has `name`, `kind` (`stdio`, `http` or `unknown`), `managed`, `removable`, `enabled`, `command` and `argCount` or a `url` with credentials and query values removed, and the names of its `envKeys` and `headerKeys`. Saved values are never returned.
+
+`POST /api/mcp/servers` adds one server:
+
+- Local command: `{ name, type: "stdio", command, args?, env?, cwd? }`
+- Remote HTTP: `{ name, type: "http", url, headers? }`
+
+Server names use letters, numbers, dashes and underscores; Harbor changes spaces to dashes. `harbor`, `freebuff` and `xqc-swarm` are reserved. `POST` and `DELETE` also sync the enabled servers to DeepAI Code's DSH `cordis.patch.yml` and Pi `mcp.json`; their responses include `deepai: { ok, changed, targets: { dsh, pi }, error }`. If a DeepAI config cannot be updated, `deepai.ok` is `false` and `deepai.error` gives the reason, while the change to `~/.agents/mcp.json` still succeeds. Existing DeepAI entries are kept, and Pi entries created by Harbor are tracked in `data/mcp-deepai-sync.json` so removal only deletes Harbor's entries. `DELETE /api/mcp/servers/:name` removes a server that Harbor does not manage and deletes its entry from `~/.agents/mcp.json` and the DeepAI Code configs. It returns `{ ok, file, exists, removed, servers, deepai }`, and returns 404 when the server is already gone. Restart DeepAI Code or the MCP client to load the change; after the restart the client can no longer start or contact the removed server.

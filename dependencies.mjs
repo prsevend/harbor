@@ -4,10 +4,13 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
   agentsMcpConfigPath,
+  deepaiDbPath,
   envPath,
   freebuffCliPath,
   freebuffContactHelperPath,
+  harborDataDir,
   harborLegacySkillDir,
+  harborRootDir,
   harborSkillDir,
   harborSkillSourceDir,
   homePath,
@@ -19,8 +22,9 @@ import {
   freebuffMcpStatus,
   runNpmCommand,
 } from './mcp.mjs';
+import { syncMcpServersToDeepAi } from './mcp-servers.mjs';
 
-const SKILL_VERSION = '1.0.0';
+const SKILL_VERSION = '1.1.0';
 const FREEBUFF_PACKAGE_SPEC = 'freebuff@latest';
 const FREEBUFF_INSTALL_TIMEOUT_MS = 180000;
 const DEEPAI_PAGE_URL = 'https://deepai.org/chat/ai-code';
@@ -161,11 +165,22 @@ export function harborSkillStatus() {
   const mcpRegistered = Boolean(entry && Array.isArray(entry.args) && entry.args.some((arg) => (
     typeof arg === 'string' && arg.trim() && samePath(arg.trim().replace(/^["']|["']$/g, ''), expectedScript)
   )));
+  const outdated = SKILL_FILES.filter((entryPath) => {
+    try {
+      const sourceData = fs.readFileSync(path.join(source, entryPath));
+      const targetData = fs.readFileSync(path.join(target, entryPath));
+      return !sourceData.equals(targetData);
+    } catch {
+      return true;
+    }
+  });
   return {
     installed: missing.length === 0,
     path: target,
     source,
     missing,
+    outdated,
+    upToDate: outdated.length === 0,
     legacyPresent,
     mcpRegistered,
     mcpConfigPath: mcp.file,
@@ -232,9 +247,14 @@ function updateAgentsMcp(target) {
     delete servers['xqc-swarm'];
     changed = true;
   }
+  const harborEnv = { HARBOR_ROOT: harborRootDir() };
+  if (process.env.HARBOR_DATA_DIR) harborEnv.HARBOR_DATA_DIR = harborDataDir();
+  if (process.env.HARBOR_AGENTS_MCP) harborEnv.HARBOR_AGENTS_MCP = agentsMcpConfigPath();
+  if (process.env.HARBOR_DEEPAI_DB) harborEnv.HARBOR_DEEPAI_DB = deepaiDbPath();
   const harborEntry = {
     command: process.execPath,
     args: [path.join(target, 'scripts', 'swarm-mcp.mjs')],
+    env: harborEnv,
   };
   if (JSON.stringify(servers.harbor) !== JSON.stringify(harborEntry)) {
     servers.harbor = harborEntry;
@@ -315,6 +335,14 @@ export async function ensureHarborSkill() {
     }
   }
   const mcp = updateAgentsMcp(target);
+  let deepai = { ok: true, changed: false, error: '' };
+  if (!mcp.error) {
+    try {
+      deepai = syncMcpServersToDeepAi();
+    } catch (error) {
+      deepai = { ok: false, changed: false, error: clean(error && error.message, 240) || 'DeepAI Code MCP sync failed' };
+    }
+  }
   let docsChanged = false;
   for (const file of [
     homePath('.agents', 'AGENTS.md'),
@@ -326,7 +354,7 @@ export async function ensureHarborSkill() {
   for (const parts of DEEPAI_GENERATED_FILES) {
     if (migrateLegacyMentions(homePath(...parts))) generatedUpdated += 1;
   }
-  const changed = Boolean(migratedFrom || filesChanged || mcp.updated || docsChanged || generatedUpdated);
+  const changed = Boolean(migratedFrom || filesChanged || mcp.updated || deepai.changed || docsChanged || generatedUpdated);
   const status = harborSkillStatus();
   const result = {
     installed: status.installed,
@@ -336,6 +364,8 @@ export async function ensureHarborSkill() {
     migratedFrom: migratedFrom || null,
     filesChanged,
     mcpUpdated: mcp.updated,
+    deepaiMcpUpdated: Boolean(deepai.changed),
+    deepaiMcpError: deepai.error || '',
     docsUpdated: docsChanged,
     generatedUpdated,
     target,
@@ -643,7 +673,7 @@ export async function autoEnsureHarborDependencies() {
       message: freebuffMcp.installed ? 'Freebuff MCP bridge installed.' : '',
     };
   }
-  const needsSkill = !status.skill.installed || !status.skill.mcpRegistered || status.skill.legacyPresent;
+  const needsSkill = !status.skill.installed || !status.skill.mcpRegistered || status.skill.legacyPresent || !status.skill.upToDate;
   const needsFreebuff = !status.freebuff.cliInstalled;
   const needsDeepai = !status.deepai.installed;
   if (!needsSkill && !needsFreebuff && !needsDeepai) {

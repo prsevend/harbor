@@ -1,6 +1,6 @@
 ---
 name: harbor
-description: "Use for Harbor coding work and Harbor shorthand ($HARBOR, a bare swarm, swarm it harder, giga cook, or Astra’d, often transcribed Astrid, meaning use DeepSeek V4.1 Flash 1017 Max at max reasoning) during programming. Harbor runs coding work through the local DeepAI Code app (3-10 separate role conversations under a fixed authority hierarchy) and hands single tasks to the local Freebuff CLI. Includes simple MCP tools to spawn and manage agents in one call. Resolve the current task, coordinate agents, execute the code and show proof. Only activate for coding instructions."
+description: "Use for Harbor coding work and Harbor shorthand ($HARBOR, a bare swarm, swarm it harder, giga cook, or Astra’d, often transcribed Astrid, meaning use DeepSeek V4.1 Flash 1017 Max at max reasoning) during programming. Also use when the user says install this MCP, add this MCP to Harbor, or asks to install an MCP server into Harbor. Harbor runs coding work through the local DeepAI Code app (3-10 separate role conversations under a fixed authority hierarchy) and hands single tasks to the local Freebuff CLI. Includes simple MCP tools to spawn and manage agents in one call and to install MCP servers into Harbor. Resolve the current task, coordinate agents, execute the code and show proof. Activate for coding instructions and MCP install requests."
 ---
 
 # HARBOR
@@ -83,18 +83,44 @@ MAIN DEVELOPER AUTHORITY
 - **Keep swarming / swarm it harder.** Check what’s working and what’s missing. Unblock stalled work. Give an independent problem to another agent or get a second set of eyes on a failing case. Keep useful work already underway.
 - **Swarm a little bit less.** Cut duplicate work and reduce concurrency when the machine struggles. For one indivisible change, or when the DeepAI Code app is unavailable, do it yourself. Be clear about what actually ran.
 
+## Install this MCP into Harbor
+
+When the user says **install this MCP**, **add this MCP to Harbor**, or gives an MCP server config, URL or command to install, install it into Harbor. Do not write a custom MCP client.
+
+1. Call the Harbor MCP tool `mcp_install_server`.
+   - In DeepSeek Harness (DSH), if it is not in your tool list, first call `mcp__harbor__load_tools` with `{"tools": ["mcp_install_server"]}`.
+   - In Pi, first call `tool_search` with query `mcp_install_server` or `harbor`.
+   - If the MCP tool is unavailable, use the CLI fallback: `node ~/.agents/skills/harbor/scripts/swarm-mcp.mjs install-mcp '<json>'` (Windows: `%USERPROFILE%\.agents\skills\harbor\scripts\swarm-mcp.mjs`).
+2. Build the arguments from what the user gave:
+   - Full JSON config: pass it in `config` as an object or JSON text. It can contain one or many `mcpServers` entries. If a single-server config has no name, also pass `name`.
+   - Local command: pass `name`, `command`, `args` (array), and optional `env` or `cwd`.
+   - Remote server: pass `name` and `url`, with optional `headers`.
+   - Turn an install command from a guide into these fields yourself. Use the server's own name when the user did not give one.
+   - If Harbor says the server already exists and the user wants this config installed, call again with `replace: true`.
+3. The tool saves the server in `~/.agents/mcp.json` (Harbor **Settings > MCP servers**) and syncs DeepAI Code's DSH and Pi configs. Tell the user the server name and that they must restart DeepAI Code or the MCP client to load its tools. Check `deepai.ok` in the result; if it is `false`, report `deepai.error`.
+4. Use `mcp_list_servers` to show installed servers. Use `mcp_remove_server` only when the user asks to remove a server. Saved environment and header values are not returned.
+
+The CLI fallback takes one JSON object with the same fields:
+
+```sh
+node ~/.agents/skills/harbor/scripts/swarm-mcp.mjs install-mcp '{"name":"filesystem","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","C:/projects"]}'
+```
+
 ## MCP options (simple)
 
 The skill ships a small MCP server at `scripts/swarm-mcp.mjs`, registered as `harbor` in `~/.agents/mcp.json`. One MCP call can spawn 3–10 agents. Restart the app or MCP client if it was already open when the server was added.
 
-- **`swarm_spawn`** — one call spawns 3–10 agents. Pass `goal` + optional `count` (3–10) + `roles`, or explicit `agents: [{ role, title, prompt }]` (3–10 items), plus required `cwd` (absolute existing project folder). Defaults: DeepSeek V4.1 Flash 1017 at max effort (override with `model` / `effort`). Returns `threadIds`, `launched` (with `threadId`, `runId`, `title`, `role`, link), `failed` and `partial` when a batch is incomplete.
+- **`swarm_spawn`** — one call spawns 3–10 agents. Pass `goal` + optional `count` (3–10) + `roles`, or explicit `agents: [{ role, title, prompt }]` (3–10 items), plus required `cwd` (absolute existing project folder). If you spawn agents from inside your own conversation, also pass `parent: "deepai:<your threadId>"` so Harbor hangs the new agents under you in the tree. Defaults: DeepSeek V4.1 Flash 1017 at max effort (override with `model` / `effort`). Returns `threadIds`, `launched` (with `threadId`, `runId`, `title`, `role`, `parent`, link), `failed` and `partial` when a batch is incomplete.
 - **`swarm_status`** — app, sign-in, running agents, free slots and valid roles.
 - **`swarm_wait`** — `{ threadIds, timeoutMs? }` wait for one or many agents in one call.
 - **`swarm_read`** — `{ threadIds, all? }` read the last reply from one or many agents.
 - **`swarm_send`** — `{ threadId, prompt }` send a follow-up.
 - **`swarm_stop`** — `{ threadIds, reason? }` interrupt one or many agents.
+- **`mcp_install_server`** — install an MCP server into Harbor from fields or a full MCP config (see above).
+- **`mcp_list_servers`** — list the MCP servers installed in Harbor.
+- **`mcp_remove_server`** — `{ name }` remove an MCP server from Harbor.
 
-Keep it simple: use these six tools. `count` and `agents` length must be 3–10, and the same 10-agent running cap applies. The helper tracks the agents it launches; the DeepAI Code app also enforces the real 10-conversation cap. If the tools are not visible in a client, use the CLI helper below.
+Keep it simple: use these tools. `count` and `agents` length must be 3–10, and the same 10-agent running cap applies. The helper tracks the agents it launches; the DeepAI Code app also enforces the real 10-conversation cap. If the tools are not visible in a client, use the CLI helper below.
 
 ## Local DeepAI Code agents (separate conversations)
 

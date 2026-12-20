@@ -44,7 +44,7 @@ const managedKeys = [
   'HARBOR_SKILL_DIR', 'HARBOR_AGENTS_MCP', 'HARBOR_FREEBUFF_CLI', 'HARBOR_FREEBUFF_BRIDGE',
   'HARBOR_FREEBUFF_PACKAGE', 'HARBOR_DEEPAI_APP', 'HARBOR_TEST_CALLS', 'HARBOR_TEST_FAIL',
   'HARBOR_MCP_NPM_CLI', 'HARBOR_MCP_AUTO_INSTALL', 'HARBOR_DEPS_AUTO_INSTALL',
-  'npm_config_prefix', 'NPM_CONFIG_PREFIX',
+  'HARBOR_DEEPAI_DB', 'npm_config_prefix', 'NPM_CONFIG_PREFIX',
 ];
 const saved = {};
 for (const key of managedKeys) saved[key] = process.env[key];
@@ -178,7 +178,11 @@ test('ensureHarborSkill renames the legacy skill, keeps state, and updates MCP c
   const config = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
   assert.equal(config.mcpServers['xqc-swarm'], undefined);
   assert.deepEqual(config.mcpServers.other, { command: 'other-bin', args: ['x'] });
-  assert.deepEqual(config.mcpServers.harbor, { command: process.execPath, args: [path.join(target, 'scripts', 'swarm-mcp.mjs')] });
+  assert.deepEqual(config.mcpServers.harbor, {
+    command: process.execPath,
+    args: [path.join(target, 'scripts', 'swarm-mcp.mjs')],
+    env: { HARBOR_ROOT: paths.harborRootDir(), HARBOR_DATA_DIR: process.env.HARBOR_DATA_DIR },
+  });
   assert.equal(config.mcpServers.freebuff.args[0], process.env.HARBOR_FREEBUFF_BRIDGE);
   assert.equal(config.mcpServers.freebuff.env.FREEBUFF_MCP_CLI_MODE, 'pty');
   assert.equal(config.mcpServers.freebuff.env.FREEBUFF_CLI_PATH, process.env.HARBOR_FREEBUFF_CLI);
@@ -188,11 +192,54 @@ test('ensureHarborSkill renames the legacy skill, keeps state, and updates MCP c
   assert.equal(status.installed, true);
   assert.equal(status.mcpRegistered, true);
   assert.equal(status.legacyPresent, false);
+  assert.equal(status.upToDate, true);
 
   const second = await deps.ensureHarborSkill();
   assert.equal(second.ok, true);
   assert.equal(second.changed, false);
   assert.equal(second.alreadyInstalled, true);
+});
+
+test('autoEnsureHarborDependencies refreshes outdated skill files and the harbor MCP env', async () => {
+  const { home } = resetEnv('outdated-skill');
+  process.env.HARBOR_DEPS_AUTO_INSTALL = '1';
+  process.env.HARBOR_MCP_AUTO_INSTALL = '0';
+  for (const [file, data] of [
+    [process.env.HARBOR_FREEBUFF_CLI, '#!/bin/sh\n'],
+    [process.env.HARBOR_FREEBUFF_BRIDGE, 'console.log("mcp");\n'],
+    [process.env.HARBOR_FREEBUFF_PACKAGE, JSON.stringify({ name: 'freebuff-mcp', version: '1.2.3' })],
+    [process.env.HARBOR_DEEPAI_APP, 'app'],
+  ]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, data);
+  }
+  const first = await deps.ensureHarborSkill();
+  assert.equal(first.ok, true, JSON.stringify(first));
+  const target = paths.harborSkillDir();
+  const skillFile = path.join(target, 'SKILL.md');
+  fs.writeFileSync(skillFile, 'old skill\n');
+  const mcpFile = path.join(home, '.agents', 'mcp.json');
+  const config = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+  delete config.mcpServers.harbor.env;
+  fs.writeFileSync(mcpFile, `${JSON.stringify(config, null, 2)}\n`);
+
+  const before = deps.harborSkillStatus();
+  assert.equal(before.installed, true);
+  assert.equal(before.upToDate, false);
+  assert.deepEqual(before.outdated, ['SKILL.md']);
+
+  const result = await deps.autoEnsureHarborDependencies();
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.changed, true);
+  assert.equal(result.components.skill.filesChanged, true);
+  assert.equal(result.components.skill.mcpUpdated, true);
+  assert.equal(fs.readFileSync(skillFile, 'utf8'), fs.readFileSync(path.join(paths.harborSkillSourceDir(), 'SKILL.md'), 'utf8'));
+  assert.equal(deps.harborSkillStatus().upToDate, true);
+  const updated = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+  assert.deepEqual(updated.mcpServers.harbor.env, {
+    HARBOR_ROOT: paths.harborRootDir(),
+    HARBOR_DATA_DIR: process.env.HARBOR_DATA_DIR,
+  });
 });
 
 test('installHarborDependencies installs Freebuff CLI, MCP bridge, DeepAI Code, and the Harbor skill', async () => {
@@ -290,6 +337,36 @@ test('installDeepAiCode handles an existing app, Linux AppImage install, and dow
   assert.deepEqual(candidates, [path.join(local, 'Programs', 'deepai-code-desktop', 'DeepAI Code.exe')]);
 });
 
+test('ensureHarborSkill forwards custom MCP and DeepAI paths to the harbor MCP server', async () => {
+  const { home, dir } = resetEnv('custom-env-paths');
+  const customMcp = path.join(dir, 'custom', 'mcp.json');
+  const customDeepaiDb = path.join(dir, 'custom-deepai', 'userdata', 'statev2.sqlite');
+  process.env.HARBOR_AGENTS_MCP = customMcp;
+  process.env.HARBOR_DEEPAI_DB = customDeepaiDb;
+  const customDsh = path.join(path.dirname(customDeepaiDb), 'deepai', 'dsh', 'cordis.patch.yml');
+  const customPi = path.join(path.dirname(customDeepaiDb), 'deepai', 'pi', 'deepai', 'mcp.json');
+  fs.mkdirSync(path.dirname(customDsh), { recursive: true });
+  fs.mkdirSync(path.dirname(customPi), { recursive: true });
+  fs.writeFileSync(customDsh, '# custom DSH\n');
+  fs.writeFileSync(customPi, `${JSON.stringify({ mcpServers: {} }, null, 2)}\n`);
+
+  const result = await deps.ensureHarborSkill();
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.mcpUpdated, true);
+  const config = JSON.parse(fs.readFileSync(customMcp, 'utf8'));
+  assert.deepEqual(config.mcpServers.harbor.env, {
+    HARBOR_ROOT: paths.harborRootDir(),
+    HARBOR_DATA_DIR: process.env.HARBOR_DATA_DIR,
+    HARBOR_AGENTS_MCP: customMcp,
+    HARBOR_DEEPAI_DB: customDeepaiDb,
+  });
+  assert.equal(fs.existsSync(path.join(home, '.agents', 'mcp.json')), false, 'default mcp.json must not be written');
+  assert.match(fs.readFileSync(customDsh, 'utf8'), /^\s*serverName: harbor$/m);
+  const piConfig = JSON.parse(fs.readFileSync(customPi, 'utf8'));
+  assert.equal(piConfig.mcpServers.harbor.env.HARBOR_AGENTS_MCP, customMcp);
+  assert.equal(piConfig.mcpServers.harbor.env.HARBOR_DEEPAI_DB, customDeepaiDb);
+});
+
 test('ensureHarborSkill reports invalid mcp.json as a failure', async () => {
   const { home, dir } = resetEnv('bad-mcp');
   fs.mkdirSync(path.dirname(process.env.HARBOR_FREEBUFF_CLI), { recursive: true });
@@ -308,6 +385,40 @@ test('ensureHarborSkill reports invalid mcp.json as a failure', async () => {
   assert.equal(status.installed, true);
   assert.equal(status.mcpRegistered, false);
   assert.match(status.mcpError, /not valid JSON/);
+});
+
+test('ensureHarborSkill syncs its MCP servers into DeepAI Code configs and keeps external entries', async () => {
+  const { home } = resetEnv('deepai-mcp-sync');
+  fs.mkdirSync(path.dirname(process.env.HARBOR_FREEBUFF_CLI), { recursive: true });
+  fs.writeFileSync(process.env.HARBOR_FREEBUFF_CLI, '#!/bin/sh\n');
+  fs.mkdirSync(path.dirname(process.env.HARBOR_FREEBUFF_BRIDGE), { recursive: true });
+  fs.writeFileSync(process.env.HARBOR_FREEBUFF_BRIDGE, 'console.log("mcp");\n');
+  fs.mkdirSync(path.dirname(process.env.HARBOR_FREEBUFF_PACKAGE), { recursive: true });
+  fs.writeFileSync(process.env.HARBOR_FREEBUFF_PACKAGE, JSON.stringify({ name: 'freebuff-mcp', version: '1.2.3' }));
+  const mcpFile = path.join(home, '.agents', 'mcp.json');
+  fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: { other: { command: 'other-bin', args: ['x'] } } }, null, 2));
+  const userData = path.join(home, '.deepai-code', 'userdata');
+  const dshFile = path.join(userData, 'deepai', 'dsh', 'cordis.patch.yml');
+  const piFile = path.join(userData, 'deepai', 'pi', 'deepai', 'mcp.json');
+  fs.mkdirSync(path.dirname(dshFile), { recursive: true });
+  fs.mkdirSync(path.dirname(piFile), { recursive: true });
+  const externalFreebuff = { command: 'external-freebuff', args: ['serve'], description: 'Keep me', exposure: 'deferred', timeout: 900 };
+  fs.writeFileSync(piFile, `${JSON.stringify({ mcpServers: { freebuff: externalFreebuff } }, null, 2)}\n`);
+  fs.writeFileSync(dshFile, `- insert:\n    - id: mcp-freebuff\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: freebuff\n        transport: stdio\n        command: "external-freebuff"\n`);
+
+  const result = await deps.ensureHarborSkill();
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.deepaiMcpUpdated, true);
+  const dshText = fs.readFileSync(dshFile, 'utf8');
+  for (const name of ['freebuff', 'harbor', 'other']) {
+    assert.match(dshText, new RegExp(`^\\s*serverName: ${name}$`, 'm'));
+  }
+  assert.equal((dshText.match(/^\s*serverName: freebuff$/gm) || []).length, 1, 'external freebuff entry should stay single');
+  const piConfig = JSON.parse(fs.readFileSync(piFile, 'utf8'));
+  assert.deepEqual(piConfig.mcpServers.freebuff, externalFreebuff);
+  assert.equal(piConfig.mcpServers.other.command, 'other-bin');
+  assert.match(piConfig.mcpServers.harbor.command, /node/i);
+  assert.equal(piConfig.mcpServers.harbor.exposure, 'deferred');
 });
 
 test('Freebuff CLI install reports npm failures and auto install can be disabled', async () => {

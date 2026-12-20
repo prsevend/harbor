@@ -68,7 +68,7 @@ background. Open **Settings > Harbor skill and dependencies > Install
 dependencies** to run the same checks and installs on demand. The installer
 runs these steps:
 
-- **Harbor skill**: copies `skills/harbor/` and updates the MCP config.
+- **Harbor skill**: copies `skills/harbor/`, updates the MCP config, and syncs the enabled MCP servers to DeepAI Code's DSH and Pi configs.
 - **Freebuff CLI**: runs `npm install --global freebuff@latest` when
   `freebuff` is missing. Run `freebuff login` once after install.
 - **Freebuff MCP bridge**: runs `npm install --global freebuff-mcp@latest`. If
@@ -93,6 +93,7 @@ variables when your files live in another folder:
 | Variable | Used for | Default path |
 | --- | --- | --- |
 | `HARBOR_SKILL_DIR` | Harbor skill folder | `~/.agents/skills/harbor` |
+| `HARBOR_SKILLS_DIR` | Installed skills listed by the chat slash menu | `~/.agents/skills` |
 | `HARBOR_AGENTS_MCP` | Agent MCP config | `~/.agents/mcp.json` |
 | `HARBOR_DEEPAI_APP` | DeepAI Code desktop executable | Platform default |
 | `HARBOR_DEEPAI_HELPER` | DeepAI chat, titles, and agent spawn (`deepai-swarm.mjs`) | `~/.agents/skills/harbor/scripts/deepai-swarm.mjs` |
@@ -478,14 +479,27 @@ variable to point at another location.
 - Model catalog: full DeepAI and Freebuff lists, plus models from detected
   sources. DeepAI models and Theos costs load from the local DeepAI Code
   catalog when it exists; Codex names and efforts refresh from the local cache.
-  In Chat, the model picker groups models under a provider heading with a
+  In Chat, new chats start on DeepAI with the saved DeepAI model and effort
+  when DeepAI is ready; if DeepAI is not ready, Harbor uses the first ready
+  provider. The model picker groups models under a provider heading with a
   divider for each provider. Models are grouped into provider and family
   branches in the Models view, all starting collapsed. Search filters model
   rows without opening branches; Expand all and Collapse all apply to every
   branch, and open state persists through auto refresh.
 
-Reads are read-only. If a source is missing, its panel shows an empty or zero
-state instead of inventing activity.
+In the chat composer on the new-chat home and in active chats, type `/` to
+open the slash command menu. `/skills` lists installed skills from
+`~/.agents/skills` (or `HARBOR_SKILLS_DIR`) and inserts `Use the <name> skill:`
+into the message. `/mcps` lists MCP servers from `~/.agents/mcp.json` and
+inserts `Use the <name> MCP server:`. `/model` and `/effort` switch the chat
+model and thinking effort. `/agents` opens the spawn dialog, `/new` starts a
+new chat, and `/clear` clears the message box and attachments. Type after a
+command to filter its list, use Up and Down to move, and press Enter or Tab to
+pick an item. Escape closes the menu.
+
+Reads are read-only, except `~/.agents/mcp.json` when Harbor registers its own
+MCP servers or you add or remove servers in Settings. If a source is missing,
+its panel shows an empty or zero state instead of inventing activity.
 
 ## Connections and settings
 
@@ -506,6 +520,25 @@ Add provider to choose an inactive built-in or add a custom one.
   an optional base URL, and an optional API key. A custom provider never needs
   a key. Saved custom providers appear in the Chat model picker with the chat
   models their API lists.
+- MCP servers: add extra MCP servers for your agents in **Settings > MCP
+  servers**. Harbor saves them in `~/.agents/mcp.json`, lists every server in
+  that file, and syncs the enabled entries to DeepAI Code's DSH config
+  (`~/.deepai-code/userdata/deepai/dsh/cordis.patch.yml`) and Pi config
+  (`~/.deepai-code/userdata/deepai/pi/deepai/mcp.json`). Existing DeepAI
+  entries, such as `freebuff`, stay unchanged. Paste a server's JSON config
+  under **Paste JSON config** (or directly in **Arguments**). Add a local
+  command server (command program, arguments, environment variables, optional
+  working folder) or a remote streamable HTTP server (URL and optional
+  headers). Server names use letters, numbers, dashes and underscores; spaces
+  become dashes. `harbor` and `freebuff` stay managed by Harbor. Removing a
+  server deletes its entry from `~/.agents/mcp.json` and from the DeepAI Code
+  configs. Restart DeepAI Code or the MCP client after you add or remove a
+  server; after the restart it can no longer contact a removed server. You can
+  also tell a chat agent "install this MCP" and paste the config or server
+  details: the Harbor skill uses the `harbor` MCP tools `mcp_install_server`,
+  `mcp_list_servers` and `mcp_remove_server`, or the `swarm-mcp.mjs` CLI
+  fallback, to change the same files. The API returns only environment and
+  header names, never their values.
 
 Connections are stored in `data/connections.json` with owner-only permissions.
 Set `HARBOR_DATA_DIR` to use another data directory. Version 1 stores load as
@@ -548,6 +581,12 @@ terminal or use the Install MCP button in Settings.
   scripts cannot read them.
 - Full keys are not returned by `/api/state` or `/api/connections`.
 - Local logs and databases are read, not modified.
+- MCP server entries you add in Settings are written to `~/.agents/mcp.json` (or
+  `HARBOR_AGENTS_MCP`), the same file the Harbor skill uses, and to DeepAI
+  Code's DSH `cordis.patch.yml` and Pi `mcp.json`. Harbor keeps the names of Pi
+  entries it created in `data/mcp-deepai-sync.json`. These files must contain
+  saved environment and header values so agents can start the servers; the API
+  returns only their names, never their values.
 - Freebuff account activity is read through the local CLI sign-in. Harbor never
   stores or displays credentials.
 - Runtime state lives in `data/` (PIN hash, connections, caches, logs,
@@ -585,6 +624,10 @@ unlocked session.
 | `/api/connections/test` | POST | Test one provider |
 | `/api/mcp/freebuff` | GET | Freebuff MCP bridge status, version, path and whether automatic install is on |
 | `/api/mcp/freebuff/install` | POST | Install the Freebuff MCP bridge with npm if it is missing |
+| `/api/skills` | GET | List installed skills from `~/.agents/skills` with name and description |
+| `/api/mcp/servers` | GET | List servers in `~/.agents/mcp.json` without env or header values |
+| `/api/mcp/servers` | POST | Add a stdio or HTTP MCP server (`{ name, type, ... }`) |
+| `/api/mcp/servers/:name` | DELETE | Remove an MCP server that Harbor does not manage |
 | `/api/providers` | GET | All built-in and custom provider metadata, including inactive built-ins and custom model lists |
 | `/api/chat/upload` | POST | Upload one chat attachment (`?name=` plus raw body, 12MB max) to `data/uploads/` |
 | `/api/chat/send` | POST | Send a chat message, with optional `attachments` metadata |
@@ -604,8 +647,7 @@ Static files come from `public/`; `/` serves `index.html` and the lock screen;
 caches (stale-while-revalidate) and warm them at start. JSON and static text
 files use gzip, and static files send `ETag`, `Last-Modified` and `304`.
 
-`POST /api/connections` accepts `{ provider, apiKey?, baseUrl? }` to update or
-restore a built-in or existing custom provider. To add one, send
+`POST /api/connections` accepts `{ provider, apiKey?, baseUrl? }` to update or restore a built-in or existing custom provider. To add one, send
 `{ name, mode: "apiKey"|"local", baseUrl?, apiKey? }`. The response is
 `{ ok: true, connection }`; keys appear only as `maskedKey`. Custom provider
 checks request `GET {baseUrl}/models` with a bearer key when one is saved, and
@@ -614,6 +656,15 @@ time out after 8 seconds. `/api/providers` returns custom providers with
 minutes. Custom chat send and model switch calls use the same provider id and
 thread id as built-in chats; new custom chats get ids that start with
 `custom-`.
+
+`GET /api/mcp/servers` returns `{ ok, file, exists, servers }`. Each server
+summary includes `name`, `kind` (`stdio`, `http` or `unknown`), `managed`,
+`removable`, `enabled`, the command and argument count or a URL with credentials
+and query values removed, and the names of environment variables and headers.
+`POST /api/mcp/servers` accepts `{ name, type: "stdio", command, args?, env?,
+cwd? }` or `{ name, type: "http", url, headers? }`. `DELETE
+/api/mcp/servers/:name` removes a server that Harbor does not manage. Saved
+environment and header values are never returned by the API.
 
 ## Development
 
@@ -643,6 +694,7 @@ browser files. CI runs the same tests on Ubuntu and Windows with Node 26
 | `connections.mjs`, `catalog.mjs` | Connections and model catalog |
 | `chat-folders.mjs` | Creates one working folder per new chat under `HarborChats` |
 | `updater.mjs`, `mcp.mjs` | Harbor release update and Freebuff MCP bridge install (global npm, then user folder fallback) |
+| `mcp-servers.mjs` | Lists, adds and removes MCP servers in `~/.agents/mcp.json` and syncs them to DeepAI Code's DSH and Pi MCP configs |
 | `collectors/*.mjs` | Provider snapshots and live discovery |
 | `public/` | Dashboard HTML, CSS, JavaScript |
 | `public/setup.html`, `setup.css`, `setup.js` | Browser first-run setup page at `/setup` |

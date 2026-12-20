@@ -18,6 +18,7 @@ sidebar:
 | `connections.mjs`, `catalog.mjs` | Connections and model catalog |
 | `chat-folders.mjs` | Creates one working folder per new chat under `HarborChats` |
 | `updater.mjs`, `mcp.mjs` | Harbor release update and Freebuff MCP bridge install (global npm, then user folder fallback) |
+| `mcp-servers.mjs` | Lists, adds and removes MCP servers in `~/.agents/mcp.json` and syncs them to DeepAI Code's DSH and Pi MCP configs |
 | `collectors/*.mjs` | Provider snapshots and live discovery |
 | `public/` | Dashboard HTML, CSS, JavaScript |
 | `public/setup.html`, `setup.css`, `setup.js` | Browser first-run setup page at `/setup` |

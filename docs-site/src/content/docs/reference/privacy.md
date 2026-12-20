@@ -36,6 +36,8 @@ Runtime state lives in `data/`:
 - The optional local Freebuff MCP bridge in `data/mcp` with its path in `data/mcp-bridge.json`
 - Windows startup log (`data/startup.log`)
 
+MCP server entries you add in **Settings > MCP servers** are saved to `~/.agents/mcp.json` (or `HARBOR_AGENTS_MCP`) and synced to DeepAI Code's `~/.deepai-code/userdata/deepai/dsh/cordis.patch.yml` and `~/.deepai-code/userdata/deepai/pi/deepai/mcp.json` (`HARBOR_DEEPAI_DB` changes that data folder). Harbor keeps the names of Pi entries it created in `data/mcp-deepai-sync.json`. These server config files must contain saved environment and header values so the agents can start the servers, but Harbor returns only their names through the API, never their values.
+
 Set `HARBOR_DATA_DIR` to store this data elsewhere. `.gitignore` excludes `data/*` except `data/.gitkeep`, `.env*` files and `tools/cloudflared.exe`. Never commit `data/auth.json`, `data/connections.json` or `data/custom-chats.json`.
 
 ## What leaves the machine

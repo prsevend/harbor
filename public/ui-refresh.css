@@ -1500,6 +1500,178 @@
   color: var(--text-3);
 }
 
+.settings-mcp-servers .mcp-servers-body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.mcp-server-form {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+  padding: 2px 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.mcp-server-fields {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mcp-server-fields[hidden] {
+  display: none;
+}
+
+.mcp-server-form textarea,
+.mcp-json-import textarea {
+  width: 100%;
+  min-height: 62px;
+  padding: 8px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--control);
+  color: var(--text);
+  font: 12px/1.5 var(--mono);
+  resize: vertical;
+}
+
+.mcp-server-form textarea::placeholder,
+.mcp-json-import textarea::placeholder {
+  color: var(--text-3);
+}
+
+.mcp-server-form textarea:focus,
+.mcp-json-import textarea:focus {
+  border-color: var(--info-line);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.mcp-server-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.mcp-json-import {
+  padding: 12px 0 2px;
+}
+
+.mcp-json-import-summary {
+  cursor: pointer;
+  color: var(--text-2);
+  font: 12px/1.4 var(--sans);
+}
+
+.mcp-json-import-summary:hover {
+  color: var(--text);
+}
+
+.mcp-json-import-hint {
+  margin: 8px 0;
+  color: var(--text-3);
+  font: 11.5px/1.5 var(--sans);
+}
+
+.mcp-json-import .mcp-server-form-actions {
+  padding-top: 8px;
+}
+
+.mcp-servers-list {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.mcp-server-list {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.mcp-server-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.mcp-server-row:first-child {
+  padding-top: 12px;
+  border-top: 0;
+}
+
+.mcp-server-copy {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mcp-server-meta {
+  color: var(--text-3);
+  font: 11px/1.45 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.mcp-server-remove {
+  flex: 0 0 auto;
+}
+
+.mcp-servers-empty {
+  margin: 0;
+  padding: 12px 0 2px;
+  color: var(--text-3);
+  font: 12px/1.5 var(--sans);
+}
+
+.mcp-server-path {
+  margin: 8px 0 0;
+  color: var(--text-3);
+  font: 10.5px/1.45 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.mcp-servers-status {
+  margin: 10px 0 0;
+  color: var(--text-2);
+  font: 12px/1.5 var(--sans);
+  overflow-wrap: anywhere;
+}
+
+.mcp-servers-status.is-error {
+  color: var(--text);
+}
+
+.mcp-servers-status.is-pending {
+  color: var(--text-3);
+}
+
+@media (max-width: 720px) {
+  .mcp-server-form textarea,
+  .mcp-json-import textarea {
+    min-height: 76px;
+    padding: 10px 12px;
+    font-size: 16px;
+    line-height: 1.45;
+  }
+
+  .mcp-server-row {
+    flex-wrap: wrap;
+  }
+
+  .mcp-server-remove {
+    margin-left: 17px;
+  }
+}
+
 .chat-attachment-copy {
   display: flex;
   flex-direction: column;

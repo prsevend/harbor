@@ -464,6 +464,14 @@ function defaultTitle(prompt) {
   return t ? t.slice(0, 64) : 'harbor agent';
 }
 
+function normalizeParentRef(value) {
+  if (typeof value !== 'string') return null;
+  const raw = value.trim().slice(0, 220);
+  if (!raw) return null;
+  if (raw === 'root') return 'root';
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,30}:[A-Za-z0-9][A-Za-z0-9._:-]{0,200}$/.test(raw) ? raw : null;
+}
+
 function normalizeRole(name) {
   if (name == null || name === '') return null;
   const needle = String(name).trim().toLowerCase();
@@ -573,6 +581,7 @@ async function launchThread(opts) {
   }
   const title = opts.title || defaultTitle(prompt);
   const role = normalizeRole(opts.role);
+  const parent = normalizeParentRef(opts.parent);
   const release = acquireLock();
   try {
     release.refresh();
@@ -603,6 +612,7 @@ async function launchThread(opts) {
       runId: launched.runId || null,
       title,
       role,
+      parent,
       cwd: opts.scratch ? null : cwd,
       projectId,
       startedAt: new Date().toISOString(),
@@ -674,6 +684,7 @@ async function statusInfo() {
 async function spawnBatch(opts = {}) {
   const tasks = normalizeTasks(opts.tasks);
   const modelSelection = buildModelSelection(opts.model, opts.effort);
+  const parent = normalizeParentRef(opts.parent);
   const cwd = opts.cwd ? path.resolve(opts.cwd) : process.cwd();
   if (!opts.scratch) {
     let stat = null;
@@ -720,6 +731,7 @@ async function spawnBatch(opts = {}) {
           runId: res.runId || null,
           title: task.title,
           role: task.role || null,
+          parent,
           cwd: opts.scratch ? null : cwd,
           projectId,
           startedAt: new Date().toISOString(),
@@ -732,6 +744,7 @@ async function spawnBatch(opts = {}) {
           runId: record.runId,
           title: record.title,
           role: record.role,
+          parent: record.parent || null,
           projectId: record.projectId,
           modelSelection: res.modelSelection || modelSelection,
           status: res.status,
@@ -752,6 +765,7 @@ async function spawnBatch(opts = {}) {
       launched,
       failed,
       notAttempted,
+      parent,
       cwd: opts.scratch ? null : cwd,
       runningBefore: live.length,
       freeSlots,
@@ -878,6 +892,7 @@ Commands:
   status
   spawn  --prompt "<goal>" [--count ${MIN_AGENTS}-${MAX_AGENTS}] [--roles "Planner,Coder,Verifier"]
          [--cwd <dir>] [--project-title "<name>"] [--model ...] [--effort ...] [--scratch]
+         [--parent provider:threadId]
   spawn  --tasks-file <tasks.json> [--cwd <dir>] ...
   spawn  --tasks "<json>" [--cwd <dir>] ...
   launch --prompt "<task>" [--role "<role>"] [--title "<title>"] [--cwd <dir>] [--project-title "<name>"]
@@ -901,14 +916,14 @@ Default working folder is the current directory (its DeepAI Code project root). 
 
 const ALLOWED_OPTS = {
   status: [],
-  spawn: ['prompt', 'count', 'roles', 'tasks', 'tasks-file', 'cwd', 'project-title', 'model', 'effort', 'scratch'],
-  launch: ['prompt', 'role', 'title', 'cwd', 'project-title', 'model', 'effort', 'scratch'],
+  spawn: ['prompt', 'count', 'roles', 'tasks', 'tasks-file', 'cwd', 'project-title', 'model', 'effort', 'scratch', 'parent'],
+  launch: ['prompt', 'role', 'title', 'cwd', 'project-title', 'model', 'effort', 'scratch', 'parent'],
   wait: ['thread', 'run', 'timeout-ms'],
   read: ['thread', 'all'],
   send: ['thread', 'prompt', 'title'],
   configure: ['thread', 'model', 'effort'],
   stop: ['thread', 'run', 'reason'],
-  run: ['prompt', 'role', 'title', 'cwd', 'project-title', 'model', 'effort', 'scratch', 'timeout-ms'],
+  run: ['prompt', 'role', 'title', 'cwd', 'project-title', 'model', 'effort', 'scratch', 'timeout-ms', 'parent'],
 };
 
 async function main() {
@@ -942,7 +957,7 @@ async function main() {
     const tasks = buildSpawnTasks({ agents: agentsInput, goal: opts.prompt, count: opts.count, roles: opts.roles });
     const result = await spawnBatch({
       tasks, cwd: opts.cwd, model: opts.model, effort: opts.effort,
-      'project-title': opts['project-title'], scratch: opts.scratch,
+      'project-title': opts['project-title'], scratch: opts.scratch, parent: opts.parent,
     });
     console.log(JSON.stringify(result, null, 2));
     if (!result.ok) process.exitCode = 1;
@@ -957,6 +972,7 @@ async function main() {
       runId: record.runId,
       title: record.title,
       role: record.role || null,
+      parent: record.parent || null,
       projectId: record.projectId,
       modelSelection: launched.modelSelection,
       status: launched.status,

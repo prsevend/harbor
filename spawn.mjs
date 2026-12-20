@@ -195,6 +195,20 @@ export async function getSpawnStatus() {
   };
 }
 
+export function normalizeParentRef(value) {
+  let raw = '';
+  if (typeof value === 'string') raw = value.trim();
+  else if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const provider = textValue(value.provider).toLowerCase();
+    const id = textValue(value.threadId) || textValue(value.conversationId) || textValue(value.id);
+    if (provider && id) raw = provider + ':' + id;
+  }
+  if (!raw) return '';
+  if (raw === 'root') return 'root';
+  const match = /^([A-Za-z0-9][A-Za-z0-9_-]{0,30}):([A-Za-z0-9][A-Za-z0-9._:-]{0,200})$/.exec(raw);
+  return match ? match[1].toLowerCase() + ':' + match[2] : '';
+}
+
 export function cleanPrompt(value, max = MAX_PROMPT_CHARS) {
   if (typeof value !== 'string') return '';
   return value.trim().slice(0, max);
@@ -281,6 +295,7 @@ async function launchDeepAiOne(helper, opts) {
     '--effort', opts.effort,
     '--cwd', opts.cwd,
   ];
+  if (opts.parent) args.push('--parent', opts.parent);
   const { result, parsed } = await callDeepAiHelper(helper, args, DEEPAI_LAUNCH_TIMEOUT_MS);
   if (!parsed || parsed.ok !== true || !parsed.threadId) {
     return { ok: false, error: helperError(result, parsed, 'DeepAI did not start the chat in time.') };
@@ -292,6 +307,7 @@ async function launchDeepAiOne(helper, opts) {
     title: clampText(textValue(parsed.title) || opts.title, 90),
     role: normalizeRoleName(parsed.role),
     status: textValue(parsed.status) || 'running',
+    parent: textValue(parsed.parent) || opts.parent || null,
   };
 }
 
@@ -300,7 +316,7 @@ function normalizeRoleName(value) {
   return role || null;
 }
 
-function buildDeepAiResult(requested, launched, failed, model, effort, notAttempted = 0) {
+function buildDeepAiResult(requested, launched, failed, model, effort, notAttempted = 0, parent = '') {
   const count = launched.length;
   let message;
   if (!failed.length) {
@@ -319,6 +335,7 @@ function buildDeepAiResult(requested, launched, failed, model, effort, notAttemp
     failed,
     model,
     effort,
+    parent: parent || null,
     message,
   };
 }
@@ -330,6 +347,7 @@ async function spawnDeepAi(input, prompt) {
   const requestedCwd = typeof input.cwd === 'string' && input.cwd.trim() ? resolveCwd(input.cwd) : '';
   const model = normalizeDeepAiModel(input.model);
   const effort = normalizeDeepAiEffort(input.effort);
+  const parent = normalizeParentRef(input.parent);
   const baseTitle = shortTitle(prompt, 56, 'DeepAI agent');
   const launched = [];
   const failed = [];
@@ -344,6 +362,7 @@ async function spawnDeepAi(input, prompt) {
       '--model', model,
       '--effort', effort,
     ];
+    if (parent) args.push('--parent', parent);
     const { result, parsed } = await callDeepAiHelper(helper, args, DEEPAI_SPAWN_TIMEOUT_MS);
     const rows = parsed && Array.isArray(parsed.launched) ? parsed.launched : [];
     rows.forEach((row) => {
@@ -358,6 +377,7 @@ async function spawnDeepAi(input, prompt) {
         status: textValue(row.status) || 'running',
         model,
         effort,
+        parent: textValue(row.parent) || parent || null,
         note: role ? role + ' agent' : '',
       });
     });
@@ -375,7 +395,7 @@ async function spawnDeepAi(input, prompt) {
     }
     if (!launched.length && !requestedCwd) removeEmptyChatFolder(cwd);
     const notAttempted = Number.isFinite(Number(parsed && parsed.notAttempted)) ? Math.max(0, Math.floor(Number(parsed.notAttempted))) : 0;
-    return buildDeepAiResult(count, launched, failed, model, effort, notAttempted);
+    return buildDeepAiResult(count, launched, failed, model, effort, notAttempted, parent);
   }
 
   for (let index = 0; index < count; index += 1) {
@@ -383,7 +403,7 @@ async function spawnDeepAi(input, prompt) {
       ? baseTitle
       : baseTitle.slice(0, 52) + ' ' + (index + 1) + '/' + count;
     const cwd = requestedCwd || createChatFolder('deepai', title);
-    const one = await launchDeepAiOne(helper, { prompt, title, model, effort, cwd });
+    const one = await launchDeepAiOne(helper, { prompt, title, model, effort, cwd, parent });
     if (!one.ok) {
       if (!requestedCwd) removeEmptyChatFolder(cwd);
       failed.push(failedEntry('deepai', one.error, title));
@@ -398,10 +418,11 @@ async function spawnDeepAi(input, prompt) {
       status: one.status,
       model,
       effort,
+      parent: one.parent || parent || null,
       note: count > 1 ? 'Separate chat' : '',
     });
   }
-  return buildDeepAiResult(count, launched, failed, model, effort);
+  return buildDeepAiResult(count, launched, failed, model, effort, 0, parent);
 }
 
 async function spawnFreebuff(input, prompt) {

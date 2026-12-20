@@ -62,6 +62,20 @@ test('helper paths use documented environment overrides in paths.mjs and spawn.m
   assert.match(paths.harborSkillDir(), /[\\/]\.agents[\\/]skills[\\/]harbor$/);
 });
 
+test('DeepAI MCP config paths follow the DeepAI data folder override', () => {
+  const previous = process.env.HARBOR_DEEPAI_DB;
+  const db = path.join(root, 'deepai-alt', 'userdata', 'statev2.sqlite');
+  process.env.HARBOR_DEEPAI_DB = db;
+  try {
+    assert.equal(paths.deepaiUserDataDir(), path.dirname(db));
+    assert.equal(paths.deepaiDshConfigPath(), path.join(path.dirname(db), 'deepai', 'dsh', 'cordis.patch.yml'));
+    assert.equal(paths.deepaiPiMcpConfigPath(), path.join(path.dirname(db), 'deepai', 'pi', 'deepai', 'mcp.json'));
+  } finally {
+    if (previous === undefined) delete process.env.HARBOR_DEEPAI_DB;
+    else process.env.HARBOR_DEEPAI_DB = previous;
+  }
+});
+
 test('missing helpers give clear errors and spawn status says they are not ready', async () => {
   await assert.rejects(
     () => spawn.spawnAgents({ provider: 'deepai', prompt: 'Check the repo' }),

@@ -680,6 +680,7 @@
         codeUrl: textValue(raw.codeUrl) || textValue(raw.codeLink) || textValue(raw.worktreeUrl),
         actions: isRecord(raw.actions) ? raw.actions : {},
         role: textValue(raw.role),
+        parentId: textValue(raw.parentId) || textValue(raw.parent) || textValue(raw.parentRef),
         lastMessage: textValue(raw.lastMessage),
         activity: isRecord(raw.activity) ? raw.activity : null,
         changedFiles: Array.isArray(raw.changedFiles) ? raw.changedFiles.filter(function (file) { return typeof file === "string" && file.trim(); }) : [],
@@ -697,30 +698,107 @@
     return agents;
   }
 
+  function linkAgentTree(agents) {
+    var byKey = new Map();
+    agents.forEach(function (agent) {
+      agent._parent = null;
+      agent._treeRoot = agent;
+      agent._depth = 0;
+      agent._treeInfo = null;
+      if (agent.id) byKey.set(agent.id, agent);
+      var provider = agent.providerId || "";
+      [agent.threadId, agent.conversationId, agent.raw && agent.raw.registryThreadId].forEach(function (value) {
+        var key = textValue(value);
+        if (!key) return;
+        byKey.set(key, agent);
+        if (provider) byKey.set(provider + ":" + key, agent);
+      });
+    });
+    agents.forEach(function (agent) {
+      var ref = agent.parentId;
+      if (!ref || ref === "root") return;
+      var parent = byKey.get(ref) || null;
+      if (parent && parent !== agent) agent._parent = parent;
+    });
+    function resolve(agent, stack) {
+      if (agent._treeInfo) return agent._treeInfo;
+      if (!agent._parent || stack.has(agent) || stack.size > 32) {
+        if (stack.has(agent)) return { root: agent, depth: 0 };
+        agent._parent = null;
+        agent._treeInfo = { root: agent, depth: 0 };
+        return agent._treeInfo;
+      }
+      stack.add(agent);
+      var parentInfo = resolve(agent._parent, stack);
+      stack.delete(agent);
+      if (agent._parent && parentInfo.root !== agent) {
+        agent._treeInfo = { root: parentInfo.root, depth: parentInfo.depth + 1 };
+      } else {
+        agent._parent = null;
+        agent._treeInfo = { root: agent, depth: 0 };
+      }
+      return agent._treeInfo;
+    }
+    agents.forEach(function (agent) {
+      var info = resolve(agent, new Set());
+      agent._treeRoot = info.root;
+      agent._depth = info.depth;
+    });
+  }
+
+  function orderGroupAgents(group) {
+    var inGroup = new Set(group.agents);
+    var children = new Map();
+    var tops = [];
+    group.agents.forEach(function (agent) {
+      var parent = agent._parent;
+      if (parent && parent !== agent && inGroup.has(parent)) {
+        if (!children.has(parent)) children.set(parent, []);
+        children.get(parent).push(agent);
+      } else {
+        tops.push(agent);
+      }
+    });
+    var ordered = [];
+    var seen = new Set();
+    function visit(agent, depth, parentAgent) {
+      if (seen.has(agent)) return;
+      seen.add(agent);
+      ordered.push({ agent: agent, depth: depth, parentAgent: parentAgent || null });
+      (children.get(agent) || []).forEach(function (kid) { visit(kid, depth + 1, agent); });
+    }
+    tops.forEach(function (agent) { visit(agent, 0, null); });
+    group.agents.forEach(function (agent) {
+      if (!seen.has(agent)) visit(agent, 0, null);
+    });
+    return ordered;
+  }
+
   function groupAgents(agents, groupBy) {
     var groups = new Map();
     agents.forEach(function (agent) {
+      var source = agent._treeRoot || agent;
       var key;
       var name;
       var iconKind;
       var iconId;
       if (groupBy === "project") {
-        name = projectName(agent);
+        name = projectName(source);
         key = "project:" + name.toLowerCase();
         iconKind = "project";
       } else if (groupBy === "status") {
-        name = statusLabel(agent.status);
-        key = "status:" + agent.statusKey;
+        name = statusLabel(source.status);
+        key = "status:" + source.statusKey;
         iconKind = "status";
       } else if (groupBy === "flat") {
         name = "Agents";
         key = "all";
         iconKind = null;
       } else {
-        name = agent.providerName;
-        key = "provider:" + (agent.providerId || normalizeKey(name));
+        name = source.providerName;
+        key = "provider:" + (source.providerId || normalizeKey(name));
         iconKind = "provider";
-        iconId = agent.providerId;
+        iconId = source.providerId;
       }
       if (!groups.has(key)) {
         groups.set(key, {
@@ -759,7 +837,7 @@
     return {
       root: {
         name: "Buffy",
-        role: "Orchestrator",
+        role: "Main AI",
         runtime: "Harbor local runtime",
         host: (typeof window !== "undefined" && window.location.host) || "127.0.0.1",
         cwd: "",
@@ -807,6 +885,8 @@
     var nodeH = 92;
     var headerH = 40;
     var nodeGap = 124;
+    var childIndent = 26;
+    var maxIndentDepth = 4;
     var count = Math.max(1, groups.length);
     var worldW = Math.max(760, count * colW + (count - 1) * colGap + 80);
     var rootWidth = 248;
@@ -818,15 +898,27 @@
     var firstCenter = headerY + headerH + 30 + nodeH / 2;
     var startX = (worldW - (count * colW + (count - 1) * colGap)) / 2;
     var laidOut = groups.map(function (group, groupIndex) {
-      var cx = startX + groupIndex * (colW + colGap) + colW / 2;
-      var placed = group.agents.map(function (agent, index) {
-        return { agent: agent, x: cx - nodeW / 2, y: firstCenter + index * nodeGap };
+      var baseX = startX + groupIndex * (colW + colGap);
+      var cx = baseX + colW / 2;
+      var placedByAgent = new Map();
+      var placed = orderGroupAgents(group).map(function (item, index) {
+        var depth = Math.min(item.depth, maxIndentDepth);
+        var entry = {
+          agent: item.agent,
+          x: baseX + depth * childIndent,
+          y: firstCenter + index * nodeGap,
+          width: nodeW - depth * childIndent,
+          depth: item.depth,
+          parent: item.parentAgent ? placedByAgent.get(item.parentAgent) || null : null
+        };
+        placedByAgent.set(item.agent, entry);
+        return entry;
       });
       var lastY = placed.length ? placed[placed.length - 1].y : firstCenter;
       return {
         group: group,
         cx: cx,
-        x: cx - nodeW / 2,
+        x: baseX,
         width: nodeW,
         headerY: headerY,
         headerHeight: headerH,
@@ -872,12 +964,25 @@
     var nodeH = 92;
     var headerH = 40;
     var nodeGap = 124;
+    var childIndent = 18;
+    var maxIndentDepth = 3;
     var groupTop = rootBottom + 58;
     var laidOut = groups.map(function (group) {
       var headerY = groupTop;
       var firstCenter = headerY + headerH + 28 + nodeH / 2;
-      var placed = group.agents.map(function (agent, index) {
-        return { agent: agent, x: contentX, y: firstCenter + index * nodeGap };
+      var placedByAgent = new Map();
+      var placed = orderGroupAgents(group).map(function (item, index) {
+        var depth = Math.min(item.depth, maxIndentDepth);
+        var entry = {
+          agent: item.agent,
+          x: contentX + depth * childIndent,
+          y: firstCenter + index * nodeGap,
+          width: contentW - depth * childIndent,
+          depth: item.depth,
+          parent: item.parentAgent ? placedByAgent.get(item.parentAgent) || null : null
+        };
+        placedByAgent.set(item.agent, entry);
+        return entry;
       });
       var lastY = placed.length ? placed[placed.length - 1].y : firstCenter;
       var bottom = lastY + nodeH / 2;
@@ -1002,7 +1107,7 @@
     this.element = el("div", "htree");
     this.stage = el("div", "htree-stage");
     this.stage.setAttribute("role", "group");
-    this.stage.setAttribute("aria-label", "Buffy orchestration tree");
+    this.stage.setAttribute("aria-label", "Buffy agent tree");
     this.world = el("div", "htree-world");
     this.stage.appendChild(this.world);
 
@@ -1359,6 +1464,7 @@
     this.hiddenByAge = hiddenByAge;
     this.hiddenRemoved = hiddenRemoved;
     this.hiddenCount = hiddenByAge + hiddenRemoved;
+    linkAgentTree(agents);
     var groups = groupAgents(agents, this.options.groupBy);
 
     var previousAgents = this.seenAgentIds;
@@ -1397,7 +1503,7 @@
       agents: agents.map(function (agent) {
         var activity = agent.activity || {};
         return [agent.id, agent.name, agent.task, agent.providerId, agent.providerName, agent.modelLabel, agent.effort,
-          agent.status, agent.lastMessage, agent.updated, agent.conversationId, agent.role, agent.running,
+          agent.status, agent.lastMessage, agent.updated, agent.conversationId, agent.role, agent.parentId, agent.running,
           textValue(activity.type), textValue(activity.title), textValue(activity.detail), agent.changedFiles.join(","),
           agent._pinned, agent._stale, agent._removed];
       })
@@ -1487,7 +1593,7 @@
     this.world.style.width = layout.worldW + "px";
     this.world.style.height = layout.worldH + "px";
     this.world.setAttribute("aria-hidden", "false");
-    this.stage.setAttribute("aria-label", this.rootName() + " orchestration tree");
+    this.stage.setAttribute("aria-label", this.rootName() + " agent tree");
 
     var edges = this.buildEdges(layout);
     var layer = el("div", "htree-layer");
@@ -1543,7 +1649,7 @@
     dot.appendChild(el("span", "htree-root-halo"));
     var copy = el("span", "htree-root-copy");
     copy.appendChild(el("span", "htree-root-name", this.rootName()));
-    copy.appendChild(el("span", "htree-root-role", root.role || "Orchestrator"));
+    copy.appendChild(el("span", "htree-root-role", root.role || "Main AI"));
     copy.appendChild(el("span", "htree-root-count", this.countSummary()));
     button.appendChild(dot);
     button.appendChild(copy);
@@ -1583,7 +1689,7 @@
 
   Tree.prototype.rootAriaLabel = function () {
     var root = this.options.root;
-    return this.rootName() + ", " + (root.role || "orchestrator") + ". " +
+    return this.rootName() + ", " + (root.role || "main AI") + ". " +
       this.countSummary() + ". Show details. Right-click for actions.";
   };
 
@@ -1627,7 +1733,7 @@
     button.title = agent.name;
     button.style.left = placed.x + "px";
     button.style.top = (placed.y - layout.nodeHeight / 2) + "px";
-    button.style.width = (layout.compact ? itemWidth(layout, placed) : 300) + "px";
+    button.style.width = (placed.width || (layout.compact ? itemWidth(layout, placed) : 300)) + "px";
     if (agent.active) button.classList.add("is-active");
     if (agent.running) button.classList.add("is-live");
     if (agent.starting) button.classList.add("is-starting");
@@ -1792,13 +1898,17 @@
         });
         svg.appendChild(svgEl("circle", { cx: railX, cy: item.headerCenterY, r: "1.8", class: "htree-junction" }));
         item.agents.forEach(function (placed, agentIndex) {
-          addPath("M " + railX + " " + placed.y + " H " + placed.x, {
+          var childRailX = placed.parent ? Math.min(placed.parent.x + 10, placed.x - 8) : railX;
+          var branch = placed.parent
+            ? "M " + childRailX + " " + (placed.parent.y + layout.nodeHeight / 2) + " V " + placed.y + " H " + placed.x
+            : "M " + railX + " " + placed.y + " H " + placed.x;
+          addPath(branch, {
             isNew: self.newAgentIds.has(placed.agent.id),
             live: placed.agent.running,
             agentId: placed.agent.id,
             delay: delay + 40 + agentIndex * 24
           });
-          svg.appendChild(svgEl("circle", { cx: railX, cy: placed.y, r: "1.6", class: "htree-junction" }));
+          svg.appendChild(svgEl("circle", { cx: childRailX, cy: placed.y, r: "1.6", class: "htree-junction" }));
         });
       });
       return { svg: svg, byAgent: byAgent };
@@ -1823,17 +1933,32 @@
         isNew: groupNew, live: item.group.live > 0, delay: delay
       });
       svg.appendChild(svgEl("circle", { cx: item.cx, cy: busY, r: "1.8", class: "htree-junction" }));
-      var prevBottom = item.headerY + item.headerHeight;
+      var headerBottom = item.headerY + item.headerHeight;
+      var topRailX = item.x - 12;
+      var topAgents = item.agents.filter(function (placed) { return !placed.parent; });
+      var lastTopY = topAgents.length ? topAgents[topAgents.length - 1].y : item.lastY;
+      addPath("M " + item.cx + " " + headerBottom + " V " + (headerBottom + 12) + " H " + topRailX + " V " + lastTopY, {
+        isNew: groupNew, live: item.group.live > 0, delay: delay + 18
+      });
       item.agents.forEach(function (placed, agentIndex) {
-        var nodeTop = placed.y - layout.nodeHeight / 2;
-        addPath("M " + item.cx + " " + prevBottom + " V " + nodeTop, {
+        if (placed.parent) {
+          var childRailX = Math.min(placed.parent.x + 13, placed.x - 8);
+          addPath("M " + childRailX + " " + (placed.parent.y + layout.nodeHeight / 2) + " V " + placed.y + " H " + placed.x, {
+            isNew: self.newAgentIds.has(placed.agent.id),
+            live: placed.agent.running,
+            agentId: placed.agent.id,
+            delay: delay + 30 + agentIndex * 28
+          });
+          svg.appendChild(svgEl("circle", { cx: childRailX, cy: placed.y, r: "1.6", class: "htree-junction" }));
+          return;
+        }
+        addPath("M " + topRailX + " " + placed.y + " H " + placed.x, {
           isNew: self.newAgentIds.has(placed.agent.id),
           live: placed.agent.running,
           agentId: placed.agent.id,
           delay: delay + 30 + agentIndex * 28
         });
-        svg.appendChild(svgEl("circle", { cx: item.cx, cy: nodeTop, r: "1.6", class: "htree-junction" }));
-        prevBottom = placed.y + layout.nodeHeight / 2;
+        svg.appendChild(svgEl("circle", { cx: topRailX, cy: placed.y, r: "1.6", class: "htree-junction" }));
       });
     });
     return { svg: svg, byAgent: byAgent };
@@ -2037,7 +2162,7 @@
     title.id = this.cardTitleId;
     heading.appendChild(title);
     var role = isRoot
-      ? (root.role || "Orchestrator") + " for Harbor"
+      ? (root.role || "Main AI") + " for Harbor"
       : (agent.role ? agent.role + " · " + agent.providerName : agent.providerName + " agent");
     heading.appendChild(el("p", "htree-card-role", role));
     head.appendChild(mark);
@@ -2060,7 +2185,7 @@
 
     if (isRoot) {
       this.card.appendChild(el("p", "htree-card-desc",
-        this.rootName() + " is the orchestrator for Harbor. The branches below show the agent sessions it is coordinating."));
+        this.rootName() + " is the main AI for Harbor. The branches below show the agents and sessions connected to it."));
     }
 
     var facts = el("dl", "htree-card-facts");
@@ -2078,15 +2203,15 @@
       actions.appendChild(this.makeChatButton(agent));
     } else {
       actions.appendChild(this.makeAction("chat", chatHref,
-        "No chat link configured for the orchestrator", "No chat link reported for this agent"));
+        "No chat link configured for the main AI", "No chat link reported for this agent"));
     }
     actions.appendChild(this.makeAction("code", codeHref,
-      "No code link configured for the orchestrator", "No code link reported for this agent"));
+      "No code link configured for the main AI", "No code link reported for this agent"));
     actions.appendChild(this.makeNodeMenuButton(id));
     this.card.appendChild(actions);
     if (!chatHref && !codeHref) {
       this.card.appendChild(el("p", "htree-card-note", isRoot
-        ? "No chat or code link is configured for the orchestrator."
+        ? "No chat or code link is configured for the main AI."
         : "This agent did not report chat or code links."));
     }
 
@@ -2100,7 +2225,7 @@
   Tree.prototype.addRootFacts = function (facts, root) {
     var counts = this.rootCounts || { total: 0, live: 0, starting: 0, providers: 0 };
     var statusWord = counts.live || counts.starting
-      ? "Orchestrating"
+      ? "Working"
       : (counts.total ? "Ready" : "Idle");
     var tone = counts.live ? "live" : (counts.starting ? "starting" : "idle");
     this.addFact(facts, "Status", [this.statusDot(tone), document.createTextNode(statusWord)]);
@@ -2271,7 +2396,7 @@
       link.href = href;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      link.setAttribute("aria-label", label + " with this " + (this.cardActiveId === "root" ? "orchestrator" : "agent") + ", opens in a new window");
+      link.setAttribute("aria-label", label + " with this " + (this.cardActiveId === "root" ? "main AI" : "agent") + ", opens in a new window");
       link.appendChild(genericIcon(parts));
       link.appendChild(document.createTextNode(label));
       link.appendChild(genericIcon(ARROW_ICON));
@@ -2521,7 +2646,7 @@
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
     var titleId = "harbor-tree-dialog-" + this.uid;
-    var heading = el("h3", "htree-dialog-title", isRoot ? "Rename orchestrator" : "Rename node");
+    var heading = el("h3", "htree-dialog-title", isRoot ? "Rename main AI" : "Rename node");
     heading.id = titleId;
     attr(dialog, "aria-labelledby", titleId);
     dialog.appendChild(heading);

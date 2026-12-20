@@ -18,6 +18,7 @@ const ROOT = process.env.HARBOR_FREEBUFF_ROOT || process.cwd();
 const TERMINAL = new Set(['completed', 'complete', 'done', 'failed', 'cancelled', 'canceled', 'rate_limited', 'error']);
 const MAX_MODEL_CHARS = 200;
 const MAX_EFFORT_CHARS = 20;
+const MAX_TURN_WAIT_MS = 4 * 60 * 60 * 1000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -45,6 +46,7 @@ class Bridge {
     this.nextId = 1;
     this.pending = new Map();
     this.buffer = '';
+    this.exited = false;
     this.child = spawn(process.execPath, [BRIDGE, 'serve'], {
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
@@ -77,6 +79,7 @@ class Bridge {
       }
     });
     this.child.on('exit', () => {
+      this.exited = true;
       for (const pending of this.pending.values()) {
         clearTimeout(pending.timer);
         pending.reject(new Error('Freebuff bridge exited.'));
@@ -88,6 +91,7 @@ class Bridge {
     try { this.child.stdin.write(`${JSON.stringify(value)}\n`); } catch {   }
   }
   request(method, params, timeoutMs = 60000) {
+    if (this.exited) return Promise.reject(new Error('Freebuff bridge exited.'));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -159,12 +163,15 @@ async function main() {
     })}\n`);
     const turnId = sent.turnId;
     if (!turnId) return;
-    for (let i = 0; i < 600; i += 1) {
+    const deadline = Date.now() + MAX_TURN_WAIT_MS;
+    while (!bridge.exited && Date.now() < deadline) {
       await sleep(3000);
+      if (bridge.exited) return;
       let got;
       try {
         got = await bridge.tool('get_turn', { turnId, limit: 10 }, 30000);
       } catch {
+        if (bridge.exited) return;
         continue;
       }
       const state = String((got && got.turn && got.turn.state) || (got && got.state) || '').toLowerCase();
