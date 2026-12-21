@@ -29,6 +29,7 @@
   const MCP_FREEBUFF_INSTALL_URL = "/api/mcp/freebuff/install";
   const DEPENDENCIES_URL = "/api/dependencies";
   const DEPENDENCIES_INSTALL_URL = "/api/dependencies/install";
+  const DEPENDENCIES_PROGRESS_URL = "/api/dependencies/progress";
   const MCP_SERVERS_URL = "/api/mcp/servers";
   const SKILLS_URL = "/api/skills";
   const AUTH_STATUS_URL = "/api/auth/status";
@@ -341,7 +342,7 @@
     connectionNotice: new Map(),
     connectionsSelected: null,
     update: { checking: false, applying: false, info: null, applyAvailable: false, confirmApply: false, message: "", tone: "" },
-    dependencies: { loaded: false, loading: false, busy: false, data: null, error: "", message: "", tone: "" },
+    dependencies: { loaded: false, loading: false, busy: false, data: null, error: "", message: "", tone: "", progress: null, progressTimer: null, progressBusy: false },
     mcpServers: { loaded: false, loading: false, busy: false, data: null, error: "", message: "", tone: "", removeConfirm: "" },
     slash: {
       open: false,
@@ -9583,6 +9584,70 @@
     return section;
   }
 
+  function depsProgressView(snapshot) {
+    const info = isRecord(snapshot) ? snapshot : null;
+    if (!info || !info.active) return null;
+    const percent = Math.max(0, Math.min(100, Math.round(Number(info.percent) || 0)));
+    const stepCount = Math.max(1, Number(info.stepCount) || 5);
+    const stepIndex = Math.max(1, Math.min(stepCount, Number(info.stepIndex) || 1));
+    const label = textValue(info.label) || "Dependencies";
+    const remaining = Math.max(0, Number(info.remainingSec) || 0);
+    let timeText = "almost done";
+    if (remaining >= 60) timeText = "about " + Math.max(1, Math.round(remaining / 60)) + " min left";
+    else if (remaining > 8) timeText = "about " + Math.max(10, Math.round(remaining / 5) * 5) + " sec left";
+    let logs = [];
+    if (Array.isArray(info.logs)) {
+      logs = info.logs.filter(function (line) { return typeof line === "string" && line; }).slice(-8);
+    }
+    return {
+      percent: percent,
+      caption: "Step " + stepIndex + " of " + stepCount + ": " + label + " · " + percent + "% · " + timeText,
+      action: textValue(info.action),
+      logs: logs
+    };
+  }
+
+  function buildDepsProgress() {
+    const wrap = el("div", "deps-progress");
+    wrap.hidden = true;
+    const track = el("div", "deps-progress-track");
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "100");
+    track.setAttribute("aria-valuenow", "0");
+    const fill = el("div", "deps-progress-fill");
+    track.appendChild(fill);
+    const caption = el("p", "deps-progress-caption");
+    const logBox = el("pre", "deps-log");
+    logBox.hidden = true;
+    wrap.appendChild(track);
+    wrap.appendChild(caption);
+    wrap.appendChild(logBox);
+    return { wrap: wrap, track: track, fill: fill, caption: caption, log: logBox };
+  }
+
+  function paintDepsProgress(refs, snapshot) {
+    if (!refs || !refs.wrap) return;
+    const view = depsProgressView(snapshot);
+    if (!view) {
+      refs.wrap.hidden = true;
+      return;
+    }
+    refs.wrap.hidden = false;
+    refs.fill.style.width = view.percent + "%";
+    refs.track.setAttribute("aria-valuenow", String(view.percent));
+    refs.track.setAttribute("aria-valuetext", view.caption);
+    refs.caption.textContent = view.caption;
+    if (refs.log) {
+      const lines = view.logs || [];
+      refs.log.hidden = !lines.length;
+      if (lines.length) {
+        refs.log.textContent = lines.join("\n");
+        refs.log.scrollTop = refs.log.scrollHeight;
+      }
+    }
+  }
+
   function buildUpdateSection() {
     const section = el("section", "settings-card settings-update");
     section.setAttribute("aria-labelledby", "updateTitle");
@@ -9610,6 +9675,9 @@
     row.appendChild(deps);
     section.appendChild(row);
     section.appendChild(status);
+    const progressRefs = buildDepsProgress();
+    section.appendChild(progressRefs.wrap);
+    dom.updateDepsProgress = progressRefs;
     const depsStatus = el("p", "update-status update-deps-status");
     attr(depsStatus, "role", "status");
     attr(depsStatus, "aria-live", "polite");
@@ -9631,8 +9699,10 @@
       deps.textContent = dstate.busy ? "Installing dependencies…" : "Install dependencies";
       let depsNote = "";
       let depsTone = "";
+      paintDepsProgress(dom.updateDepsProgress, dstate.busy ? dstate.progress : null);
       if (dstate.busy) {
-        depsNote = "Installing Freebuff Desktop, Freebuff CLI, the Freebuff MCP bridge, and DeepAI Code. Official installers download and can take a few minutes.";
+        const view = depsProgressView(dstate.progress);
+        depsNote = (view && view.action ? view.action + " " : "") + "This usually takes 2 to 5 minutes in total.";
         depsTone = " is-pending";
       } else if (dstate.message || dstate.error) {
         depsNote = dstate.message || dstate.error;
@@ -9803,10 +9873,16 @@
     actions.appendChild(button);
     body.appendChild(actions);
     dom.dependenciesButton = button;
+    if (state.busy) {
+      const progressRefs = buildDepsProgress();
+      body.appendChild(progressRefs.wrap);
+      paintDepsProgress(progressRefs, state.progress);
+    }
     let note = "";
     let tone = "";
     if (state.busy) {
-      note = "Installing missing tools. Freebuff Desktop, Freebuff CLI, and DeepAI Code download official installers and can take a few minutes.";
+      const view = depsProgressView(state.progress);
+      note = (view && view.action ? view.action + " " : "") + "This usually takes 2 to 5 minutes in total.";
       tone = " is-pending";
     } else if (state.message || state.error) {
       const raw = state.message || state.error;
@@ -9869,12 +9945,52 @@
     }
   }
 
+  async function pollDependenciesProgress() {
+    if (!app.dependencies.busy) return;
+    try {
+      const snapshot = await requestJSON(DEPENDENCIES_PROGRESS_URL + "?t=" + Date.now());
+      if (isRecord(snapshot) && app.dependencies.busy) {
+        app.dependencies.progress = snapshot;
+        paintDependenciesSection();
+      }
+    } catch (error) {
+      /* Keep the last known progress while the install finishes. */
+    }
+  }
+
+  function startDependenciesProgress() {
+    stopDependenciesProgress();
+    app.dependencies.progress = {
+      active: true,
+      percent: 0,
+      stepIndex: 1,
+      stepCount: 5,
+      label: "Dependencies",
+      action: "Checking what is missing…",
+      remainingSec: 235
+    };
+    const tick = function () {
+      if (!app.dependencies.busy || app.dependencies.progressBusy) return;
+      app.dependencies.progressBusy = true;
+      pollDependenciesProgress().finally(function () { app.dependencies.progressBusy = false; });
+    };
+    app.dependencies.progressTimer = setInterval(tick, 800);
+    tick();
+  }
+
+  function stopDependenciesProgress() {
+    if (app.dependencies.progressTimer) clearInterval(app.dependencies.progressTimer);
+    app.dependencies.progressTimer = null;
+    app.dependencies.progressBusy = false;
+  }
+
   async function installDependencies() {
     if (app.dependencies.busy) return;
     app.dependencies.busy = true;
     app.dependencies.message = "";
     app.dependencies.tone = "";
     app.dependencies.error = "";
+    startDependenciesProgress();
     paintDependenciesSection();
     try {
       const result = await requestJSON(DEPENDENCIES_INSTALL_URL, {
@@ -9894,6 +10010,8 @@
       app.dependencies.tone = "error";
       app.dependencies.message = errorMessage(error) || "Dependency install failed.";
     } finally {
+      stopDependenciesProgress();
+      app.dependencies.progress = null;
       app.dependencies.busy = false;
       paintDependenciesSection();
       announce(app.dependencies.message || "Dependencies updated.");

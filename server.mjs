@@ -41,6 +41,7 @@ import { listInstalledSkills } from './skills.mjs';
 import {
   autoEnsureHarborDependencies,
   ensureHarborDependencies,
+  harborDependencyProgress,
   harborDependencyStatus,
   harborDepsAutoInstallEnabled,
 } from './dependencies.mjs';
@@ -65,7 +66,7 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const WILDCARD_HOSTS = new Set(['0.0.0.0', '::']);
 const REQUIRE_LAN = /^(1|true|yes)$/i.test(String(process.env.HARBOR_REQUIRE_LAN || '').trim());
 const API_VERSION = 2;
-const SERVER_VERSION = '1.12.0';
+const SERVER_VERSION = '1.21.0';
 const PROBE_TIMEOUT_MS = 1000;
 const MAX_BODY_BYTES = 32 * 1024;
 const COLLECTOR_CACHE_MS = 8000;
@@ -2016,6 +2017,11 @@ async function handleApi(request, response, url) {
     return;
   }
 
+  if (pathname === '/api/dependencies/progress' && head) {
+    sendJson(response, 200, harborDependencyProgress());
+    return;
+  }
+
   if (pathname === '/api/dependencies/install' && method === 'POST') {
     try {
       const result = await ensureHarborDependencies();
@@ -2447,7 +2453,7 @@ async function handleApi(request, response, url) {
   }
 
   if (pathname.startsWith('/api/')) {
-    if (['/api/version', '/api/health', '/api/state', '/api/live', '/api/conversations', '/api/chat', '/api/chat/upload', '/api/chat/send', '/api/chat/new', '/api/chat/model', '/api/chat/title', '/api/chat/interrupt', '/api/media', '/api/media/art', '/api/media/action', '/api/audio/levels', '/api/agents/spawn', '/api/connections', '/api/providers', '/api/connections/test', '/api/dependencies', '/api/dependencies/install', '/api/skills', '/api/mcp/freebuff', '/api/mcp/freebuff/install', '/api/mcp/servers', '/api/refresh', '/api/update/check', '/api/update/apply', '/api/auth/status', '/api/auth/login', '/api/auth/logout', '/api/auth/change-pin', '/api/setup/status', '/api/setup', '/api/setup/startup'].includes(pathname)
+    if (['/api/version', '/api/health', '/api/state', '/api/live', '/api/conversations', '/api/chat', '/api/chat/upload', '/api/chat/send', '/api/chat/new', '/api/chat/model', '/api/chat/title', '/api/chat/interrupt', '/api/media', '/api/media/art', '/api/media/action', '/api/audio/levels', '/api/agents/spawn', '/api/connections', '/api/providers', '/api/connections/test', '/api/dependencies', '/api/dependencies/install', '/api/dependencies/progress', '/api/skills', '/api/mcp/freebuff', '/api/mcp/freebuff/install', '/api/mcp/servers', '/api/refresh', '/api/update/check', '/api/update/apply', '/api/auth/status', '/api/auth/login', '/api/auth/logout', '/api/auth/change-pin', '/api/setup/status', '/api/setup', '/api/setup/startup'].includes(pathname)
       || deleteProvider || deleteMcpServer) {
       const allowByPath = {
         '/api/version': 'GET, HEAD',
@@ -2479,6 +2485,7 @@ async function handleApi(request, response, url) {
         '/api/connections/test': 'POST',
         '/api/dependencies': 'GET, HEAD',
         '/api/dependencies/install': 'POST',
+        '/api/dependencies/progress': 'GET, HEAD',
         '/api/skills': 'GET, HEAD',
         '/api/mcp/freebuff': 'GET, HEAD',
         '/api/mcp/freebuff/install': 'POST',

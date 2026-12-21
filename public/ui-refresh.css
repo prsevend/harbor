@@ -1500,6 +1500,59 @@
   color: var(--text-3);
 }
 
+.deps-progress {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 0;
+}
+
+.deps-progress[hidden] {
+  display: none;
+}
+
+.deps-progress-track {
+  position: relative;
+  height: 8px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-raised);
+}
+
+.deps-progress-fill {
+  width: 0;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+
+.deps-progress-caption {
+  margin: 0;
+  color: var(--text-2);
+  font: 12px/1.45 var(--sans);
+}
+
+.deps-log {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 110px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-raised);
+  color: var(--text-3);
+  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.deps-log[hidden] {
+  display: none;
+}
+
 .settings-mcp-servers .mcp-servers-body {
   display: flex;
   min-width: 0;

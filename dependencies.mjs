@@ -45,6 +45,207 @@ const DEEPAI_GENERATED_FILES = [
   ['.deepai-code', 'caches', 'codex.json'],
   ['.deepai-code', 'caches', 'deepai.json'],
 ];
+const DEPENDENCY_STEPS = [
+  { id: 'freebuffCli', label: 'Freebuff CLI', estimateSec: 30, weight: 18, action: 'Installing Freebuff CLI with npm…' },
+  { id: 'freebuffMcp', label: 'Freebuff MCP bridge', estimateSec: 20, weight: 12, action: 'Installing the Freebuff MCP bridge with npm…' },
+  { id: 'freebuffDesktop', label: 'Freebuff Desktop', estimateSec: 90, weight: 28, action: 'Downloading Freebuff Desktop…' },
+  { id: 'deepai', label: 'DeepAI Code', estimateSec: 90, weight: 28, action: 'Downloading DeepAI Code…' },
+  { id: 'skill', label: 'Harbor skill', estimateSec: 5, weight: 4, action: 'Installing the Harbor skill…' },
+];
+let dependencyInstallProgress = null;
+
+function dependencyLogFile() {
+  return path.join(harborDataDir(), 'dependencies-install.log');
+}
+
+function logDependency(progress, message) {
+  if (!progress) return;
+  const line = clean(message, 300);
+  if (!line) return;
+  progress.logs.push(line);
+  if (progress.logs.length > 200) progress.logs.splice(0, progress.logs.length - 200);
+  const stamped = `${new Date().toISOString()} [deps] ${line}`;
+  console.log(stamped);
+  try {
+    if (!progress.logAttempted) {
+      progress.logAttempted = true;
+      fs.mkdirSync(harborDataDir(), { recursive: true });
+      fs.writeFileSync(dependencyLogFile(), `${stamped}\n`);
+    } else {
+      fs.appendFileSync(dependencyLogFile(), `${stamped}\n`);
+    }
+  } catch { /* keep the in-memory log */ }
+}
+
+function stepTag(progress, step) {
+  const index = progress.steps.indexOf(step) + 1;
+  return `[${index}/${progress.steps.length}] ${step.label}`;
+}
+
+function createDependencyProgress() {
+  return {
+    active: true,
+    done: false,
+    failed: false,
+    startedAt: Date.now(),
+    finishedAt: null,
+    logs: [],
+    logAttempted: false,
+    steps: DEPENDENCY_STEPS.map((step) => ({
+      id: step.id,
+      label: step.label,
+      estimateSec: step.estimateSec,
+      weight: step.weight,
+      status: 'pending',
+      amount: null,
+      action: '',
+      startedAt: null,
+      finishedAt: null,
+    })),
+  };
+}
+
+function progressStep(progress, id) {
+  if (!progress) return null;
+  return progress.steps.find((step) => step.id === id) || null;
+}
+
+function beginDependencyStep(progress, id) {
+  const step = progressStep(progress, id);
+  if (!step) return;
+  const spec = DEPENDENCY_STEPS.find((entry) => entry.id === id);
+  step.status = 'running';
+  step.startedAt = Date.now();
+  step.amount = null;
+  step.action = spec ? spec.action : '';
+  logDependency(progress, `${stepTag(progress, step)}: installing`);
+}
+
+function setDependencyStepAmount(progress, id, loaded, total, stage) {
+  const step = progressStep(progress, id);
+  if (!step || step.status !== 'running') return;
+  if (stage === 'install') {
+    step.amount = 0.9;
+    step.action = `Installing ${step.label}…`;
+    if (!step.loggedInstall) {
+      step.loggedInstall = true;
+      logDependency(progress, `${stepTag(progress, step)}: running installer`);
+    }
+    return;
+  }
+  const seen = Number(loaded) || 0;
+  const size = Number(total) || 0;
+  if (size > 0) {
+    const ratio = Math.max(0, Math.min(1, seen / size));
+    step.amount = ratio * 0.85;
+    const percent = Math.round(ratio * 100);
+    step.action = `Downloading ${step.label}… ${percent}%`;
+    const bucket = Math.floor(percent / 10);
+    if (bucket > (step.loggedBucket || 0)) {
+      step.loggedBucket = bucket;
+      logDependency(progress, `${stepTag(progress, step)}: download ${bucket * 10}%`);
+    } else if (!step.loggedDownload) {
+      step.loggedDownload = true;
+      logDependency(progress, `${stepTag(progress, step)}: downloading`);
+    }
+  } else if (seen > 0 && !step.loggedDownload) {
+    step.loggedDownload = true;
+    step.action = `Downloading ${step.label}…`;
+    logDependency(progress, `${stepTag(progress, step)}: downloading`);
+  }
+}
+
+function finishDependencyStep(progress, id, status, detail) {
+  const step = progressStep(progress, id);
+  if (!step) return;
+  const finalStatus = status === 'failed' ? 'failed' : status === 'skipped' ? 'skipped' : 'done';
+  step.status = finalStatus;
+  step.amount = 1;
+  step.finishedAt = Date.now();
+  const suffix = finalStatus === 'failed'
+    ? `failed${detail ? ': ' + detail : ''}`
+    : finalStatus === 'skipped' ? 'already installed' : 'done';
+  logDependency(progress, `${stepTag(progress, step)}: ${suffix}`);
+}
+
+export function harborDependencyProgress() {
+  const progress = dependencyInstallProgress;
+  const stepCount = DEPENDENCY_STEPS.length;
+  if (!progress) {
+    return {
+      ok: true,
+      active: false,
+      done: false,
+      failed: false,
+      percent: 0,
+      step: '',
+      stepIndex: 0,
+      stepCount,
+      label: '',
+      action: '',
+      elapsedSec: 0,
+      remainingSec: 0,
+      logs: [],
+      steps: [],
+    };
+  }
+  const now = Date.now();
+  const endAt = progress.finishedAt || now;
+  const totalWeight = progress.steps.reduce((sum, step) => sum + step.weight, 0);
+  let doneWeight = 0;
+  let remainingSec = 0;
+  let current = null;
+  let currentIndex = 0;
+  progress.steps.forEach((step, index) => {
+    if (step.status === 'done' || step.status === 'skipped' || step.status === 'failed') {
+      doneWeight += step.weight;
+      return;
+    }
+    if (step.status === 'running') {
+      if (!current) {
+        current = step;
+        currentIndex = index;
+      }
+      const elapsedMs = Math.max(0, now - (step.startedAt || now));
+      const amount = typeof step.amount === 'number'
+        ? Math.max(0, Math.min(1, step.amount))
+        : Math.min(0.9, elapsedMs / (step.estimateSec * 1000));
+      doneWeight += step.weight * amount;
+      remainingSec += step.estimateSec * (1 - amount);
+      return;
+    }
+    remainingSec += step.estimateSec;
+  });
+  if (!current && !progress.done) {
+    const next = progress.steps.find((step) => step.status === 'pending');
+    if (next) {
+      current = next;
+      currentIndex = progress.steps.indexOf(next);
+    }
+  }
+  let percent = progress.done ? 100 : Math.round((doneWeight / totalWeight) * 100);
+  percent = Math.max(0, Math.min(progress.active ? 99 : 100, percent));
+  const label = current ? current.label : (progress.done ? 'Done' : '');
+  const action = current ? (current.action || `Preparing ${current.label}…`) : (progress.done ? 'All done.' : '');
+  return {
+    ok: true,
+    active: Boolean(progress.active),
+    done: Boolean(progress.done),
+    failed: Boolean(progress.failed),
+    percent,
+    step: current ? current.id : '',
+    stepIndex: current ? currentIndex + 1 : stepCount,
+    stepCount,
+    label,
+    action,
+    elapsedSec: Math.max(0, Math.round((endAt - progress.startedAt) / 1000)),
+    remainingSec: progress.active ? Math.max(0, Math.round(remainingSec)) : 0,
+    logs: progress.logs.slice(-80),
+    startedAt: progress.startedAt,
+    finishedAt: progress.finishedAt,
+    steps: progress.steps.map((step) => ({ id: step.id, label: step.label, status: step.status })),
+  };
+}
 
 function clean(value, max = 300) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -455,15 +656,56 @@ export function deepAiDownloadUrl(platform = process.platform, arch = process.ar
     : 'https://deepai.org/download/deepai-code/linux-x64';
 }
 
-async function defaultDownload(url, dest, timeoutMs) {
+async function isProcessRunning(imageName) {
+  if (process.platform !== 'win32') return false;
+  const result = await runCommand('tasklist', ['/FI', `IMAGENAME eq ${imageName}`, '/NH'], 10000);
+  if (!result || result.error || result.code !== 0) return false;
+  return String(result.stdout || '').toLowerCase().includes(imageName.toLowerCase());
+}
+
+function installerOutput(result, max = 200) {
+  return clean([result && result.stderr, result && result.stdout].filter(Boolean).join(' '), max);
+}
+
+function installerExitError(label, result) {
+  if (result && result.timedOut) return `${label} installer timed out`;
+  if (result && result.error) return result.error.message || String(result.error);
+  const code = result && typeof result.code === 'number' ? result.code : null;
+  const detail = installerOutput(result);
+  if (code === 2) {
+    return `installer exited with code 2${detail ? ': ' + detail : ''}. Close ${label} if it is open, then try again.`;
+  }
+  return `installer exited with code ${code}${detail ? ': ' + detail : ''}`;
+}
+
+async function defaultDownload(url, dest, timeoutMs, onProgress) {
   const response = await fetch(url, {
     redirect: 'follow',
     headers: { 'User-Agent': 'Harbor' },
     signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!response.ok) throw new Error(`DeepAI Code download returned HTTP ${response.status}`);
-  const data = Buffer.from(await response.arrayBuffer());
-  if (!data.length) throw new Error('DeepAI Code download was empty.');
+  if (!response.ok) throw new Error(`Download returned HTTP ${response.status}`);
+  const total = Number(response.headers.get('content-length')) || 0;
+  let data;
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      if (!chunk.value) continue;
+      const part = Buffer.from(chunk.value);
+      chunks.push(part);
+      loaded += part.length;
+      if (typeof onProgress === 'function') onProgress(loaded, total);
+    }
+    data = Buffer.concat(chunks);
+  } else {
+    data = Buffer.from(await response.arrayBuffer());
+    if (typeof onProgress === 'function') onProgress(data.length, Math.max(total, data.length));
+  }
+  if (!data.length) throw new Error('Download was empty.');
   fs.writeFileSync(dest, data);
 }
 
@@ -478,15 +720,30 @@ export async function installDeepAiCode(options = {}) {
   }
   let appPath = existing || candidates[0];
   const url = deepAiDownloadUrl(platform, arch);
-  const download = typeof options.download === 'function' ? options.download : defaultDownload;
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+  const download = typeof options.download === 'function'
+    ? options.download
+    : (url, dest, timeoutMs) => defaultDownload(url, dest, timeoutMs, onProgress);
   const runInstaller = typeof options.runInstaller === 'function'
     ? options.runInstaller
     : (file, args, timeoutMs) => runCommand(file, args, timeoutMs);
+  const isRealInstall = typeof options.download !== 'function' && typeof options.runInstaller !== 'function';
+  if (platform === 'win32' && isRealInstall && await isProcessRunning('DeepAI Code.exe')) {
+    return {
+      ok: false,
+      installed: false,
+      alreadyInstalled: false,
+      appPath,
+      url,
+      error: 'DeepAI Code is open. Close it, then click Install dependencies again.',
+    };
+  }
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'harbor-deepai-'));
   try {
     if (platform === 'linux') {
       const image = path.join(tempDir, 'DeepAI-Code.AppImage');
       await download(url, image, DEEPAI_DOWNLOAD_TIMEOUT_MS);
+      if (onProgress) onProgress(1, 1, 'install');
       if (!fileExists(image)) throw new Error('DeepAI Code AppImage was not saved.');
       fs.mkdirSync(path.dirname(appPath), { recursive: true });
       fs.copyFileSync(image, appPath);
@@ -497,12 +754,20 @@ export async function installDeepAiCode(options = {}) {
     if (platform === 'win32') {
       const installer = path.join(tempDir, 'DeepAI-Code-Setup.exe');
       await download(url, installer, DEEPAI_DOWNLOAD_TIMEOUT_MS);
+      if (onProgress) onProgress(1, 1, 'install');
       if (!fileExists(installer)) throw new Error('DeepAI Code installer was not saved.');
-      const result = await runInstaller(installer, ['/S'], DEEPAI_INSTALL_TIMEOUT_MS);
+      let result = await runInstaller(installer, ['/S'], DEEPAI_INSTALL_TIMEOUT_MS);
+      if (isRealInstall && result && result.code === 2 && !(await isProcessRunning('DeepAI Code.exe'))) {
+        await sleep(1500);
+        result = await runInstaller(installer, ['/S'], DEEPAI_INSTALL_TIMEOUT_MS);
+      }
       if (result && result.error) throw new Error(result.error.message || String(result.error));
       if (result && typeof result.code === 'number' && result.code !== 0) {
-        const detail = clean(result.stderr, 160);
-        throw new Error(`installer exited with code ${result.code}${detail ? ': ' + detail : ''}`);
+        const installedNow = candidates.find((candidate) => fileExists(candidate));
+        if (installedNow) {
+          return { ok: true, installed: true, alreadyInstalled: false, appPath: installedNow, url };
+        }
+        throw new Error(installerExitError('DeepAI Code', result));
       }
       await waitForFile(appPath, options.waitMs);
       if (!fileExists(appPath)) {
@@ -514,6 +779,7 @@ export async function installDeepAiCode(options = {}) {
     const mount = path.join(tempDir, 'mount');
     fs.mkdirSync(mount, { recursive: true });
     await download(url, image, DEEPAI_DOWNLOAD_TIMEOUT_MS);
+    if (onProgress) onProgress(1, 1, 'install');
     if (!fileExists(image)) throw new Error('DeepAI Code disk image was not saved.');
     const attach = await runCommand('hdiutil', ['attach', image, '-nobrowse', '-noautoopen', '-mountpoint', mount], 60000);
     if (attach.error || attach.code !== 0) throw new Error(`could not open the disk image${attach.stderr ? ': ' + clean(attach.stderr, 160) : ''}`);
@@ -609,15 +875,30 @@ export async function installFreebuffDesktop(options = {}) {
   }
   let appPath = existing || candidates[0];
   const url = freebuffDesktopDownloadUrl(platform, arch);
-  const download = typeof options.download === 'function' ? options.download : defaultDownload;
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+  const download = typeof options.download === 'function'
+    ? options.download
+    : (url, dest, timeoutMs) => defaultDownload(url, dest, timeoutMs, onProgress);
   const runInstaller = typeof options.runInstaller === 'function'
     ? options.runInstaller
     : (file, args, timeoutMs) => runCommand(file, args, timeoutMs);
+  const isRealInstall = typeof options.download !== 'function' && typeof options.runInstaller !== 'function';
+  if (platform === 'win32' && isRealInstall && await isProcessRunning('Freebuff.exe')) {
+    return {
+      ok: false,
+      installed: false,
+      alreadyInstalled: false,
+      appPath,
+      url,
+      error: 'Freebuff Desktop is open. Close it, then click Install dependencies again.',
+    };
+  }
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'harbor-freebuff-desktop-'));
   try {
     if (platform === 'linux') {
       const image = path.join(tempDir, 'Freebuff-Desktop.AppImage');
       await download(url, image, FREEBUFF_DESKTOP_INSTALL_TIMEOUT_MS);
+      if (onProgress) onProgress(1, 1, 'install');
       if (!fileExists(image)) throw new Error('Freebuff Desktop AppImage was not saved.');
       fs.mkdirSync(path.dirname(appPath), { recursive: true });
       fs.copyFileSync(image, appPath);
@@ -628,12 +909,20 @@ export async function installFreebuffDesktop(options = {}) {
     if (platform === 'win32') {
       const installer = path.join(tempDir, 'Freebuff-Desktop-Setup.exe');
       await download(url, installer, FREEBUFF_DESKTOP_INSTALL_TIMEOUT_MS);
+      if (onProgress) onProgress(1, 1, 'install');
       if (!fileExists(installer)) throw new Error('Freebuff Desktop installer was not saved.');
-      const result = await runInstaller(installer, ['/S'], FREEBUFF_DESKTOP_INSTALL_TIMEOUT_MS);
+      let result = await runInstaller(installer, ['/S'], FREEBUFF_DESKTOP_INSTALL_TIMEOUT_MS);
+      if (isRealInstall && result && result.code === 2 && !(await isProcessRunning('Freebuff.exe'))) {
+        await sleep(1500);
+        result = await runInstaller(installer, ['/S'], FREEBUFF_DESKTOP_INSTALL_TIMEOUT_MS);
+      }
       if (result && result.error) throw new Error(result.error.message || String(result.error));
       if (result && typeof result.code === 'number' && result.code !== 0) {
-        const detail = clean(result.stderr, 160);
-        throw new Error(`installer exited with code ${result.code}${detail ? ': ' + detail : ''}`);
+        const installedNow = candidates.find((candidate) => fileExists(candidate));
+        if (installedNow) {
+          return { ok: true, installed: true, alreadyInstalled: false, appPath: installedNow, url };
+        }
+        throw new Error(installerExitError('Freebuff Desktop', result));
       }
       await waitForFile(appPath, options.waitMs);
       if (!fileExists(appPath)) {
@@ -649,6 +938,7 @@ export async function installFreebuffDesktop(options = {}) {
     const mount = path.join(tempDir, 'mount');
     fs.mkdirSync(mount, { recursive: true });
     await download(url, image, FREEBUFF_DESKTOP_INSTALL_TIMEOUT_MS);
+    if (onProgress) onProgress(1, 1, 'install');
     if (!fileExists(image)) throw new Error('Freebuff Desktop disk image was not saved.');
     const attach = await runCommand('hdiutil', ['attach', image, '-nobrowse', '-noautoopen', '-mountpoint', mount], 60000);
     if (attach.error || attach.code !== 0) throw new Error(`could not open the disk image${attach.stderr ? ': ' + clean(attach.stderr, 160) : ''}`);
@@ -764,38 +1054,51 @@ function buildInstallResult(components, auto) {
 }
 
 export async function installHarborDependencies(options = {}) {
-  const freebuffCli = await installFreebuffCli(options.freebuff || {}).catch((error) => ({
-    ok: false,
-    installed: false,
-    alreadyInstalled: false,
-    error: `Freebuff CLI install failed: ${clean(error && error.message, 240) || 'unknown error'}`,
-  }));
-  const freebuffMcp = await ensureFreebuffMcp(options.mcp || {}).catch((error) => ({
-    ok: false,
-    installed: false,
-    alreadyInstalled: false,
-    error: `Freebuff MCP bridge install failed: ${clean(error && error.message, 240) || 'unknown error'}`,
-  }));
-  const freebuffDesktop = await installFreebuffDesktop(options.desktop || {}).catch((error) => ({
-    ok: false,
-    installed: false,
-    alreadyInstalled: false,
-    error: `Freebuff Desktop install failed: ${clean(error && error.message, 240) || 'unknown error'}`,
-  }));
-  const deepai = await installDeepAiCode(options.deepai || {}).catch((error) => ({
-    ok: false,
-    installed: false,
-    alreadyInstalled: false,
-    error: `DeepAI Code install failed: ${clean(error && error.message, 240) || 'unknown error'}`,
-  }));
-  const skill = await ensureHarborSkill().catch((error) => ({
-    ok: false,
-    installed: false,
-    alreadyInstalled: false,
-    changed: false,
-    error: `Harbor skill install failed: ${clean(error && error.message, 240) || 'unknown error'}`,
-  }));
-  return buildInstallResult({ freebuffCli, freebuffMcp, freebuffDesktop, deepai, skill }, Boolean(options.auto));
+  const progress = createDependencyProgress();
+  dependencyInstallProgress = progress;
+  logDependency(progress, 'Starting dependency install');
+  const trackDownload = (id) => (loaded, total, stage) => setDependencyStepAmount(progress, id, loaded, total, stage);
+  const runStep = async (id, task, fallbackError) => {
+    beginDependencyStep(progress, id);
+    let result;
+    try {
+      result = await task();
+    } catch (error) {
+      result = {
+        ok: false,
+        installed: false,
+        alreadyInstalled: false,
+        error: `${fallbackError}: ${clean(error && error.message, 240) || 'unknown error'}`,
+      };
+    }
+    const failed = Boolean(result && result.ok === false);
+    const skipped = Boolean(result && result.ok !== false && result.alreadyInstalled === true && result.installed !== true && result.changed !== true);
+    if (failed) progress.failed = true;
+    finishDependencyStep(progress, id, failed ? 'failed' : skipped ? 'skipped' : 'done', failed ? (result.error || '') : '');
+    return result;
+  };
+  const freebuffCli = await runStep('freebuffCli',
+    () => installFreebuffCli(options.freebuff || {}),
+    'Freebuff CLI install failed');
+  const freebuffMcp = await runStep('freebuffMcp',
+    () => ensureFreebuffMcp(options.mcp || {}),
+    'Freebuff MCP bridge install failed');
+  const freebuffDesktop = await runStep('freebuffDesktop',
+    () => installFreebuffDesktop({ ...(options.desktop || {}), onProgress: trackDownload('freebuffDesktop') }),
+    'Freebuff Desktop install failed');
+  const deepai = await runStep('deepai',
+    () => installDeepAiCode({ ...(options.deepai || {}), onProgress: trackDownload('deepai') }),
+    'DeepAI Code install failed');
+  const skill = await runStep('skill',
+    () => ensureHarborSkill(),
+    'Harbor skill install failed');
+  const result = buildInstallResult({ freebuffCli, freebuffMcp, freebuffDesktop, deepai, skill }, Boolean(options.auto));
+  const failedSteps = progress.steps.filter((step) => step.status === 'failed').length;
+  logDependency(progress, failedSteps ? `Finished with ${failedSteps} failed step${failedSteps === 1 ? '' : 's'}` : 'Finished, all steps ok');
+  progress.active = false;
+  progress.done = true;
+  progress.finishedAt = Date.now();
+  return result;
 }
 
 export const ensureHarborDependencies = installHarborDependencies;
