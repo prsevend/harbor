@@ -126,15 +126,6 @@ async function commitRelation(remote, local) {
 }
 
 async function remoteInfo() {
-  let version = '';
-  try {
-    const source = await fetchText(`https://raw.githubusercontent.com/${REPO}/${encodeURIComponent(BRANCH)}/server.mjs`, { accept: 'text/plain' });
-    const match = source.match(/const\s+SERVER_VERSION\s*=\s*['"]([^'"]+)['"]/);
-    if (match && match[1]) version = match[1].trim();
-  } catch (error) {
-    if (error && error.status === 404) throw new Error(`Could not find ${REPO} on GitHub`);
-    throw error;
-  }
   let commit = '';
   let publishedAt = null;
   let message = '';
@@ -145,6 +136,19 @@ async function remoteInfo() {
     message = typeof payload.commit?.message === 'string' ? payload.commit.message.split(/\r?\n/)[0].slice(0, 120) : '';
   } catch {
 
+  }
+  let version = '';
+  try {
+    // Use the commit id so a stale GitHub CDN cache cannot report an old version.
+    const sourceUrl = commit
+      ? `https://raw.githubusercontent.com/${REPO}/${commit}/server.mjs`
+      : `https://raw.githubusercontent.com/${REPO}/${encodeURIComponent(BRANCH)}/server.mjs?t=${Date.now()}`;
+    const source = await fetchText(sourceUrl, { accept: 'text/plain' });
+    const match = source.match(/const\s+SERVER_VERSION\s*=\s*['"]([^'"]+)['"]/);
+    if (match && match[1]) version = match[1].trim();
+  } catch (error) {
+    if (error && error.status === 404) throw new Error(`Could not find ${REPO} on GitHub`);
+    throw error;
   }
   return { version, commit, publishedAt, message };
 }
