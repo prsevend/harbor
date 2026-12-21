@@ -31,6 +31,7 @@ const DEEPAI_PAGE_URL = 'https://deepai.org/chat/ai-code';
 const DEEPAI_DOWNLOAD_TIMEOUT_MS = 600000;
 const DEEPAI_INSTALL_TIMEOUT_MS = 600000;
 const DEEPAI_INSTALL_WAIT_MS = 30000;
+const FREEBUFF_DESKTOP_INSTALL_TIMEOUT_MS = 600000;
 const SKILL_FILES = [
   'SKILL.md',
   'FREEBUFF-CONTACT.md',
@@ -551,6 +552,141 @@ export async function installDeepAiCode(options = {}) {
   }
 }
 
+export function freebuffDesktopCandidates(platform = process.platform, env = process.env) {
+  const rawOverride = typeof env.HARBOR_FREEBUFF_DESKTOP_APP === 'string' ? env.HARBOR_FREEBUFF_DESKTOP_APP.trim() : '';
+  const override = rawOverride ? path.resolve(rawOverride) : '';
+  if (override) return [override];
+  const home = typeof env.HOME === 'string' && env.HOME.trim()
+    ? env.HOME
+    : typeof env.USERPROFILE === 'string' && env.USERPROFILE.trim() ? env.USERPROFILE : os.homedir();
+  if (platform === 'win32') {
+    const local = typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()
+      ? path.resolve(env.LOCALAPPDATA)
+      : localAppDataPath();
+    return [
+      path.join(local, 'Programs', '@codebufffreebuff-desktop', 'Freebuff.exe'),
+      path.join(local, 'Programs', 'freebuff-desktop', 'Freebuff.exe'),
+    ];
+  }
+  if (platform === 'darwin') {
+    return [
+      '/Applications/Freebuff.app/Contents/MacOS/Freebuff',
+      path.join(home, 'Applications', 'Freebuff.app', 'Contents', 'MacOS', 'Freebuff'),
+    ];
+  }
+  return [path.join(home, '.local', 'bin', 'freebuff-desktop'), '/opt/Freebuff/freebuff-desktop'];
+}
+
+export function freebuffDesktopPath(platform = process.platform, env = process.env) {
+  const candidates = freebuffDesktopCandidates(platform, env);
+  return candidates.find((candidate) => fileExists(candidate)) || candidates[0];
+}
+
+export function freebuffDesktopDownloadUrl(platform = process.platform, arch = process.arch) {
+  if (platform === 'win32') {
+    return arch === 'arm64'
+      ? 'https://freebuff.com/api/desktop/download/windows-arm64'
+      : 'https://freebuff.com/api/desktop/download/windows';
+  }
+  if (platform === 'darwin') {
+    return arch === 'arm64'
+      ? 'https://freebuff.com/api/desktop/download/mac-arm64'
+      : 'https://freebuff.com/api/desktop/download/mac-intel';
+  }
+  return arch === 'arm64'
+    ? 'https://freebuff.com/api/desktop/download/linux-arm64'
+    : 'https://freebuff.com/api/desktop/download/linux';
+}
+
+export async function installFreebuffDesktop(options = {}) {
+  const platform = options.platform || process.platform;
+  const arch = options.arch || process.arch;
+  const env = options.env || process.env;
+  const candidates = options.appPath ? [options.appPath] : freebuffDesktopCandidates(platform, env);
+  const existing = candidates.find((candidate) => fileExists(candidate));
+  if (existing && options.force !== true) {
+    return { ok: true, installed: false, alreadyInstalled: true, appPath: existing };
+  }
+  let appPath = existing || candidates[0];
+  const url = freebuffDesktopDownloadUrl(platform, arch);
+  const download = typeof options.download === 'function' ? options.download : defaultDownload;
+  const runInstaller = typeof options.runInstaller === 'function'
+    ? options.runInstaller
+    : (file, args, timeoutMs) => runCommand(file, args, timeoutMs);
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'harbor-freebuff-desktop-'));
+  try {
+    if (platform === 'linux') {
+      const image = path.join(tempDir, 'Freebuff-Desktop.AppImage');
+      await download(url, image, FREEBUFF_DESKTOP_INSTALL_TIMEOUT_MS);
+      if (!fileExists(image)) throw new Error('Freebuff Desktop AppImage was not saved.');
+      fs.mkdirSync(path.dirname(appPath), { recursive: true });
+      fs.copyFileSync(image, appPath);
+      fs.chmodSync(appPath, 0o755);
+      if (!fileExists(appPath)) throw new Error('Freebuff Desktop AppImage was copied, but the app was not found.');
+      return { ok: true, installed: true, alreadyInstalled: false, appPath, url };
+    }
+    if (platform === 'win32') {
+      const installer = path.join(tempDir, 'Freebuff-Desktop-Setup.exe');
+      await download(url, installer, FREEBUFF_DESKTOP_INSTALL_TIMEOUT_MS);
+      if (!fileExists(installer)) throw new Error('Freebuff Desktop installer was not saved.');
+      const result = await runInstaller(installer, ['/S'], FREEBUFF_DESKTOP_INSTALL_TIMEOUT_MS);
+      if (result && result.error) throw new Error(result.error.message || String(result.error));
+      if (result && typeof result.code === 'number' && result.code !== 0) {
+        const detail = clean(result.stderr, 160);
+        throw new Error(`installer exited with code ${result.code}${detail ? ': ' + detail : ''}`);
+      }
+      await waitForFile(appPath, options.waitMs);
+      if (!fileExists(appPath)) {
+        const alternate = candidates.find((candidate) => fileExists(candidate));
+        if (alternate) appPath = alternate;
+      }
+      if (!fileExists(appPath)) {
+        throw new Error('the installer finished, but Freebuff Desktop was not found. Open Freebuff once, then try again.');
+      }
+      return { ok: true, installed: true, alreadyInstalled: false, appPath, url };
+    }
+    const image = path.join(tempDir, 'Freebuff-Desktop.dmg');
+    const mount = path.join(tempDir, 'mount');
+    fs.mkdirSync(mount, { recursive: true });
+    await download(url, image, FREEBUFF_DESKTOP_INSTALL_TIMEOUT_MS);
+    if (!fileExists(image)) throw new Error('Freebuff Desktop disk image was not saved.');
+    const attach = await runCommand('hdiutil', ['attach', image, '-nobrowse', '-noautoopen', '-mountpoint', mount], 60000);
+    if (attach.error || attach.code !== 0) throw new Error(`could not open the disk image${attach.stderr ? ': ' + clean(attach.stderr, 160) : ''}`);
+    try {
+      const appName = fs.readdirSync(mount).find((name) => name.endsWith('.app'));
+      if (!appName) throw new Error('the disk image did not contain Freebuff Desktop.');
+      let destRoot = '/Applications';
+      try {
+        fs.accessSync(destRoot, fs.constants.W_OK);
+      } catch {
+        destRoot = path.join(os.homedir(), 'Applications');
+        fs.mkdirSync(destRoot, { recursive: true });
+      }
+      const destination = path.join(destRoot, appName);
+      fs.cpSync(path.join(mount, appName), destination, { recursive: true, force: true });
+      appPath = path.join(destination, 'Contents', 'MacOS', 'Freebuff');
+      if (!fileExists(appPath)) {
+        appPath = path.join(destination, 'Contents', 'MacOS', appName.replace(/\.app$/i, ''));
+      }
+      if (!fileExists(appPath)) throw new Error('Freebuff Desktop was copied, but its app binary was not found.');
+      return { ok: true, installed: true, alreadyInstalled: false, appPath, url };
+    } finally {
+      await runCommand('hdiutil', ['detach', mount, '-force'], 30000);
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      installed: false,
+      alreadyInstalled: false,
+      appPath,
+      url,
+      error: `Freebuff Desktop install failed: ${clean(error && error.message, 240) || 'unknown error'}`,
+    };
+  } finally {
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
 export function harborDepsAutoInstallEnabled() {
   const raw = typeof process.env.HARBOR_DEPS_AUTO_INSTALL === 'string'
     ? process.env.HARBOR_DEPS_AUTO_INSTALL.trim().toLowerCase()
@@ -565,9 +701,11 @@ export function harborDependencyStatus() {
   const freebuffMcp = freebuffMcpStatus();
   const cli = freebuffCliPath();
   const cliInstalled = fileExists(cli);
+  const desktop = freebuffDesktopPath();
+  const desktopInstalled = fileExists(desktop);
   const appPath = deepAiAppPath();
   const appInstalled = fileExists(appPath);
-  const ready = Boolean(skill.installed && skill.mcpRegistered && cliInstalled && freebuffMcp.installed && appInstalled);
+  const ready = Boolean(skill.installed && skill.mcpRegistered && cliInstalled && desktopInstalled && freebuffMcp.installed && appInstalled);
   return {
     ok: true,
     ready,
@@ -576,6 +714,8 @@ export function harborDependencyStatus() {
       installed: cliInstalled && freebuffMcp.installed,
       cliInstalled,
       cli,
+      desktopInstalled,
+      desktop,
       mcpInstalled: freebuffMcp.installed,
       mcpVersion: freebuffMcp.version || null,
       bridge: freebuffMcp.bridge,
@@ -590,17 +730,18 @@ export function harborDependencyStatus() {
 }
 
 function buildInstallResult(components, auto) {
-  const { freebuffCli, freebuffMcp, deepai, skill } = components;
+  const { freebuffCli, freebuffMcp, freebuffDesktop, deepai, skill } = components;
   const status = harborDependencyStatus();
-  const ok = Boolean(freebuffCli && freebuffCli.ok && freebuffMcp && freebuffMcp.ok && deepai && deepai.ok && skill && skill.ok && status.ready);
+  const ok = Boolean(freebuffCli && freebuffCli.ok && freebuffMcp && freebuffMcp.ok && freebuffDesktop && freebuffDesktop.ok && deepai && deepai.ok && skill && skill.ok && status.ready);
   const installedParts = [];
   if (skill && skill.ok && skill.changed) {
     installedParts.push(skill.migrated ? 'Harbor skill (renamed)' : 'Harbor skill');
   }
   if (freebuffCli && freebuffCli.ok && freebuffCli.installed) installedParts.push('Freebuff CLI');
   if (freebuffMcp && freebuffMcp.ok && freebuffMcp.installed) installedParts.push('Freebuff MCP bridge');
+  if (freebuffDesktop && freebuffDesktop.ok && freebuffDesktop.installed) installedParts.push('Freebuff Desktop');
   if (deepai && deepai.ok && deepai.installed) installedParts.push('DeepAI Code');
-  const failures = [freebuffCli, freebuffMcp, deepai, skill]
+  const failures = [freebuffCli, freebuffMcp, freebuffDesktop, deepai, skill]
     .filter((entry) => entry && entry.ok === false && entry.error)
     .map((entry) => entry.error);
   let message = '';
@@ -635,6 +776,12 @@ export async function installHarborDependencies(options = {}) {
     alreadyInstalled: false,
     error: `Freebuff MCP bridge install failed: ${clean(error && error.message, 240) || 'unknown error'}`,
   }));
+  const freebuffDesktop = await installFreebuffDesktop(options.desktop || {}).catch((error) => ({
+    ok: false,
+    installed: false,
+    alreadyInstalled: false,
+    error: `Freebuff Desktop install failed: ${clean(error && error.message, 240) || 'unknown error'}`,
+  }));
   const deepai = await installDeepAiCode(options.deepai || {}).catch((error) => ({
     ok: false,
     installed: false,
@@ -648,12 +795,12 @@ export async function installHarborDependencies(options = {}) {
     changed: false,
     error: `Harbor skill install failed: ${clean(error && error.message, 240) || 'unknown error'}`,
   }));
-  return buildInstallResult({ freebuffCli, freebuffMcp, deepai, skill }, Boolean(options.auto));
+  return buildInstallResult({ freebuffCli, freebuffMcp, freebuffDesktop, deepai, skill }, Boolean(options.auto));
 }
 
 export const ensureHarborDependencies = installHarborDependencies;
 
-export async function autoEnsureHarborDependencies() {
+export async function autoEnsureHarborDependencies(options = {}) {
   const freebuffMcp = await autoEnsureFreebuffMcp().catch((error) => ({
     ok: false,
     installed: false,
@@ -675,8 +822,9 @@ export async function autoEnsureHarborDependencies() {
   }
   const needsSkill = !status.skill.installed || !status.skill.mcpRegistered || status.skill.legacyPresent || !status.skill.upToDate;
   const needsFreebuff = !status.freebuff.cliInstalled;
+  const needsFreebuffDesktop = !status.freebuff.desktopInstalled;
   const needsDeepai = !status.deepai.installed;
-  if (!needsSkill && !needsFreebuff && !needsDeepai) {
+  if (!needsSkill && !needsFreebuff && !needsFreebuffDesktop && !needsDeepai) {
     return {
       ...status,
       ok: freebuffMcp.ok !== false,
@@ -695,6 +843,14 @@ export async function autoEnsureHarborDependencies() {
       error: `Freebuff CLI install failed: ${clean(error && error.message, 240) || 'unknown error'}`,
     }))
     : { ok: true, installed: false, alreadyInstalled: true, cli: freebuffCliPath() };
+  const freebuffDesktop = needsFreebuffDesktop
+    ? await installFreebuffDesktop(options.desktop || {}).catch((error) => ({
+      ok: false,
+      installed: false,
+      alreadyInstalled: false,
+      error: `Freebuff Desktop install failed: ${clean(error && error.message, 240) || 'unknown error'}`,
+    }))
+    : { ok: true, installed: false, alreadyInstalled: true, appPath: freebuffDesktopPath() };
   const deepai = needsDeepai
     ? await installDeepAiCode().catch((error) => ({
       ok: false,
@@ -710,5 +866,5 @@ export async function autoEnsureHarborDependencies() {
     changed: false,
     error: `Harbor skill install failed: ${clean(error && error.message, 240) || 'unknown error'}`,
   }));
-  return buildInstallResult({ freebuffCli, freebuffMcp, deepai, skill }, true);
+  return buildInstallResult({ freebuffCli, freebuffMcp, freebuffDesktop, deepai, skill }, true);
 }

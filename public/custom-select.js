@@ -244,13 +244,21 @@
 
     menu.replaceChildren();
     record.entries = entries;
+    record.emptyEl = null;
 
-    function addOption(option, group, groupDisabled) {
+    if (record.searchInput) {
+      record.searchInput.value = record.query || "";
+      menu.appendChild(record.searchInput);
+    }
+
+    function addOption(option, group, groupDisabled, groupLabel) {
       if (option.hidden) return;
       var entryIndex = entries.length;
       var entry = {
         native: option,
         index: entryIndex,
+        group: group || null,
+        groupLabel: groupLabel || "",
         disabled: Boolean(groupDisabled || option.disabled),
         el: null
       };
@@ -306,30 +314,70 @@
         }
         if (child.disabled) group.classList.add("is-disabled");
         Array.prototype.forEach.call(child.children, function (option) {
-          if (option.tagName === "OPTION") addOption(option, group, child.disabled);
+          if (option.tagName === "OPTION") addOption(option, group, child.disabled, child.label);
         });
         if (group.querySelector(".harbor-select-option")) {
           menu.appendChild(group);
           groupIndex += 1;
         }
       } else if (child.tagName === "OPTION") {
-        addOption(child, null, false);
+        addOption(child, null, false, "");
       }
     });
 
-    if (!entries.length) {
-      var empty = document.createElement("div");
-      empty.className = "harbor-select-empty";
-      empty.setAttribute("role", "presentation");
-      empty.textContent = "No options";
-      menu.appendChild(empty);
-    }
+    var empty = document.createElement("div");
+    empty.className = "harbor-select-empty";
+    empty.setAttribute("role", "presentation");
+    empty.textContent = "No options";
+    empty.hidden = entries.length > 0;
+    menu.appendChild(empty);
+    record.emptyEl = empty;
 
     var selectedEntry = entries.find(function (entry) {
       return entry.native.selected;
     });
     record.selectedIndex = selectedEntry ? selectedEntry.index : -1;
     if (record.activeIndex >= entries.length) record.activeIndex = entries.length - 1;
+    applyFilter(record);
+  }
+
+  function entrySearchText(entry) {
+    var option = entry.native;
+    var parts = [optionText(option), entry.groupLabel || ""];
+    if (option.dataset && option.dataset.provider) parts.push(option.dataset.provider);
+    return parts.join(" ").toLocaleLowerCase();
+  }
+
+  function applyFilter(record) {
+    var query = text(record.query).toLocaleLowerCase();
+    var terms = query ? query.split(/\s+/) : [];
+    var visible = 0;
+
+    record.entries.forEach(function (entry) {
+      var match = true;
+      if (terms.length) {
+        var haystack = entrySearchText(entry);
+        match = terms.every(function (term) { return haystack.indexOf(term) >= 0; });
+      }
+      entry.el.hidden = !match;
+      if (match) visible += 1;
+    });
+
+    Array.prototype.forEach.call(record.menu.querySelectorAll(".harbor-select-group"), function (group) {
+      var any = Array.prototype.some.call(group.querySelectorAll(".harbor-select-option"), function (node) {
+        return !node.hidden;
+      });
+      group.hidden = !any;
+    });
+
+    if (record.emptyEl) {
+      record.emptyEl.hidden = visible > 0;
+      record.emptyEl.textContent = visible > 0 ? "" : (terms.length ? "No matches" : "No options");
+    }
+
+    if (record.activeIndex >= 0 && (!record.entries[record.activeIndex] || record.entries[record.activeIndex].el.hidden)) {
+      record.activeIndex = -1;
+    }
   }
 
   function setActive(record, index, shouldScroll) {
@@ -339,7 +387,7 @@
       return;
     }
     if (index < 0 || index >= record.entries.length) index = -1;
-    if (index >= 0 && record.entries[index].disabled) index = -1;
+    if (index >= 0 && (record.entries[index].disabled || record.entries[index].el.hidden)) index = -1;
 
     record.activeIndex = index;
     record.entries.forEach(function (entry, entryIndex) {
@@ -361,7 +409,7 @@
     if (start < 0) start = direction > 0 ? -1 : entries.length;
     for (var step = 0; step < entries.length; step += 1) {
       start = (start + direction + entries.length) % entries.length;
-      if (!entries[start].disabled) return start;
+      if (!entries[start].disabled && !entries[start].el.hidden) return start;
     }
     return -1;
   }
@@ -393,7 +441,7 @@
       return;
     }
 
-    var width = Math.min(Math.max(rect.width, 208), Math.min(380, viewportWidth - margin * 2));
+    var width = Math.min(Math.max(rect.width, 280), Math.min(460, viewportWidth - margin * 2));
     width = Math.max(0, width);
     menu.style.width = width + "px";
 
@@ -430,6 +478,8 @@
     if (!record || record.disabled || !record.menu) return;
     if (openRecord && openRecord !== record) closeRecord(openRecord, false);
 
+    record.query = "";
+    if (record.searchInput) record.searchInput.value = "";
     refreshRecord(record);
     if (record.disabled || record.select.hidden) return;
 
@@ -457,6 +507,13 @@
       active = activeNeighbor(record, 1);
     }
     setActive(record, active, true);
+    if (record.searchInput) {
+      try {
+        record.searchInput.focus({ preventScroll: true });
+      } catch (error) {
+        record.searchInput.focus();
+      }
+    }
     repositionSoon();
   }
 
@@ -464,6 +521,8 @@
     if (!record) return;
     var wasOpen = record.open;
     record.open = false;
+    record.query = "";
+    if (record.searchInput) record.searchInput.value = "";
     if (openRecord === record) openRecord = null;
     if (record.trigger) {
       record.trigger.setAttribute("aria-expanded", "false");
@@ -663,6 +722,9 @@
       hideTimer: 0,
       typeBuffer: "",
       typeBufferTimer: 0,
+      searchInput: null,
+      query: "",
+      emptyEl: null,
       controller: new AbortController(),
       resizeObserver: null,
       originalTabindex: select.getAttribute("tabindex"),
@@ -706,6 +768,38 @@
     menu.setAttribute("inert", "");
     menu.hidden = true;
     menu.tabIndex = -1;
+
+    if (select.hasAttribute("data-harbor-select-search")) {
+      var search = document.createElement("input");
+      search.type = "search";
+      search.className = "harbor-select-search";
+      search.placeholder = text(select.getAttribute("data-harbor-select-search-placeholder")) || "Search\u2026";
+      search.setAttribute("aria-label", text(select.getAttribute("data-harbor-select-search-label")) || "Search options");
+      search.setAttribute("autocomplete", "off");
+      search.setAttribute("spellcheck", "false");
+      search.addEventListener("input", function () {
+        record.query = search.value || "";
+        applyFilter(record);
+        repositionSoon();
+      }, { signal: signal });
+      search.addEventListener("keydown", function (event) {
+        if (event.isComposing || event.keyCode === 229) return;
+        var key = event.key;
+        if (key === "ArrowDown" || key === "Down") {
+          event.preventDefault();
+          setActive(record, activeNeighbor(record, 1), true);
+        } else if (key === "ArrowUp" || key === "Up") {
+          event.preventDefault();
+          setActive(record, activeNeighbor(record, -1), true);
+        } else if (key === "Enter") {
+          event.preventDefault();
+          var entry = record.entries[record.activeIndex];
+          if (!entry || entry.el.hidden || entry.disabled) entry = record.entries[activeNeighbor(record, 1)];
+          if (entry && !entry.el.hidden && !entry.disabled) chooseEntry(record, entry);
+        }
+      }, { signal: signal });
+      record.searchInput = search;
+    }
 
     record.wrapper = wrapper;
     record.trigger = trigger;
@@ -759,6 +853,7 @@
     }, { signal: signal });
 
     menu.addEventListener("click", function (event) {
+      if (event.target.closest(".harbor-select-search")) return;
       var option = event.target.closest(".harbor-select-option");
       if (!option) {
         if (record.open) focusTrigger(record);

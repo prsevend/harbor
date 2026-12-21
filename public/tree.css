@@ -199,8 +199,13 @@
 }
 
 .htree-root-img {
-  filter: grayscale(1);
   border-radius: 4px;
+}
+
+.htree-root-dot > .htree-root-img {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
 }
 
 .htree-root:hover .htree-root-dot {

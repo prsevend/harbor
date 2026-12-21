@@ -836,7 +836,7 @@
   function defaultOptions() {
     return {
       root: {
-        name: "Buffy",
+        name: "Harbor",
         role: "Main AI",
         runtime: "Harbor local runtime",
         host: (typeof window !== "undefined" && window.location.host) || "127.0.0.1",
@@ -1107,7 +1107,7 @@
     this.element = el("div", "htree");
     this.stage = el("div", "htree-stage");
     this.stage.setAttribute("role", "group");
-    this.stage.setAttribute("aria-label", "Buffy agent tree");
+    this.stage.setAttribute("aria-label", "Harbor agent tree");
     this.world = el("div", "htree-world");
     this.stage.appendChild(this.world);
 
@@ -1306,7 +1306,7 @@
   };
 
   Tree.prototype.rootName = function () {
-    return cleanName(this.renames["root"]) || textValue(this.options.root && this.options.root.name) || "Buffy";
+    return cleanName(this.renames["root"]) || textValue(this.options.root && this.options.root.name) || "Harbor";
   };
 
   Tree.prototype.getSummary = function () {
@@ -2639,7 +2639,7 @@
     var self = this;
     var current = isRoot ? this.rootName() : agent.name;
     var original = isRoot
-      ? (textValue(this.options.root.name) || "Buffy")
+      ? (textValue(this.options.root.name) || "Harbor")
       : (agent.originalName || agent.name);
     var backdrop = el("div", "htree-dialog-backdrop");
     var dialog = el("form", "htree-dialog");
@@ -2726,7 +2726,7 @@
     }
     var cleaned = cleanName(value);
     var original = isRoot
-      ? (textValue(this.options.root.name) || "Buffy")
+      ? (textValue(this.options.root.name) || "Harbor")
       : (agent.originalName || agent.name);
     if (cleaned && cleaned !== original) this.renames[id] = cleaned;
     else delete this.renames[id];

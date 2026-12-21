@@ -151,7 +151,7 @@
     flex: 1 1 100%;
     min-width: 0;
     min-height: 34px;
-    max-height: 132px;
+    max-height: min(55dvh, 520px);
     padding: 7px 4px 2px 0;
     font: 13px/1.45 var(--sans);
   }
@@ -680,7 +680,7 @@
     flex: 1 1 100%;
     width: 100%;
     min-height: 42px;
-    max-height: 30dvh;
+    max-height: 48dvh;
     padding: 8px 2px;
     font-size: 16px;
     line-height: 1.45;
@@ -907,7 +907,7 @@
 
   .chat-composer > .chat-input {
     min-height: 38px;
-    max-height: 26dvh;
+    max-height: 42dvh;
     padding: 6px 2px;
   }
 
@@ -2118,7 +2118,7 @@
     width: 100%;
     height: auto;
     min-height: 40px;
-    max-height: 26dvh;
+    max-height: 42dvh;
     padding: 6px 3px 4px;
     border: 0;
     background: transparent;
@@ -2523,7 +2523,7 @@
   order: 1;
   width: 100%;
   min-height: 54px;
-  max-height: 210px;
+  max-height: min(55dvh, 520px);
   padding: 4px 4px 2px;
   border: 0;
   border-radius: 0;
@@ -3151,7 +3151,7 @@
   grid-area: input;
   order: initial;
   min-height: 36px;
-  max-height: 160px;
+  max-height: min(55dvh, 520px);
   padding: 2px 4px 0;
   font-size: 15px;
   line-height: 1.45;

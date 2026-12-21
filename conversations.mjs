@@ -45,6 +45,7 @@ const PROJECT_CWD = ROOT.replace(/\\/g, '/');
 const MAX_CONVERSATIONS = 80;
 const MAX_MESSAGES = 400;
 const MAX_MESSAGE_CHARS = 24000;
+const MAX_CHAT_MESSAGE_CHARS = 20000;
 const MAX_TOOL_CHARS = 1600;
 const MAX_ACTIVITY = 60;
 const MAX_CHANGED_FILES = 40;
@@ -1109,11 +1110,11 @@ async function deepAiSummaries() {
   if (rows) {
     for (const row of rows.threads) {
       const threadId = String(row.thread_id);
-      const model = deepAiModel(row.model);
+      const override = overrides[chatOverrideKey('deepai', threadId)] || {};
+      const model = deepAiModel(override.model || row.model);
       const latest = rows.latest.get(threadId) || null;
       const statusInput = rows.statusInputs.get(threadId) || {};
       const lastText = latest && latest.text ? collapse(latest.text, 360) : '';
-      const override = overrides[chatOverrideKey('deepai', threadId)] || {};
       out.push({
         id: threadId,
         provider: 'deepai',
@@ -1216,7 +1217,7 @@ async function deepAiConversation(id) {
         message.effort = runModel.effort;
       }
     });
-    let reasoningByRun = new Map();
+    const reasoningEntries = [];
     try {
       const reasoningRows = db.prepare(`
         SELECT payload_json, status, updated_at
@@ -1227,23 +1228,63 @@ async function deepAiConversation(id) {
       for (const item of reasoningRows) {
         let payload = {};
         try { payload = JSON.parse(item.payload_json || '{}'); } catch { payload = {}; }
-        const runId = text(payload.runId, 200) || 'run';
-        const entry = reasoningByRun.get(runId) || { parts: [], active: false, at: null };
-        if (typeof payload.text === 'string' && payload.text.trim()) entry.parts.push(payload.text);
+        const body = typeof payload.text === 'string' ? payload.text.trim() : '';
+        if (!body) continue;
         const itemStatus = text(payload.status || item.status).toLowerCase();
-        if (payload.streaming === true || RUNNING.has(itemStatus)) entry.active = true;
-        entry.at = iso(payload.updatedAt || payload.completedAt || payload.startedAt || item.updated_at) || entry.at;
-        reasoningByRun.set(runId, entry);
+        const at = iso(payload.updatedAt || payload.completedAt || payload.startedAt || item.updated_at);
+        reasoningEntries.push({
+          runId: text(payload.runId, 200) || 'run',
+          text: body,
+          active: payload.streaming === true || RUNNING.has(itemStatus),
+          at: at || null,
+          endMs: timestampMs(payload.completedAt || payload.updatedAt || payload.startedAt || item.updated_at),
+        });
       }
     } catch {   }
+    const assistantMessagesByRun = new Map();
+    messages.forEach((message) => {
+      if (message.role !== 'assistant' || !message.runId) return;
+      const list = assistantMessagesByRun.get(message.runId) || [];
+      list.push(message);
+      assistantMessagesByRun.set(message.runId, list);
+    });
+    const runReasoning = new Map();
+    const messageThinking = new Map();
+    for (const entry of reasoningEntries) {
+      const list = assistantMessagesByRun.get(entry.runId);
+      if (!list || !list.length) {
+        const live = runReasoning.get(entry.runId) || { parts: [], active: false, at: null };
+        live.parts.push(entry.text);
+        if (entry.active) live.active = true;
+        live.at = entry.at || live.at;
+        runReasoning.set(entry.runId, live);
+        continue;
+      }
+      let target = list[list.length - 1];
+      if (entry.endMs) {
+        const match = list.find((message) => (timestampMs(message.createdAt) || 0) >= entry.endMs - 500);
+        if (match) target = match;
+      }
+      const current = messageThinking.get(target) || { parts: [], active: false };
+      current.parts.push(entry.text);
+      if (entry.active) current.active = true;
+      messageThinking.set(target, current);
+    }
+    messageThinking.forEach((value, message) => {
+      const joined = value.parts.join('\n\n').trim();
+      if (!joined) return;
+      message.thinking = longText(joined, 24000);
+      message.thinkingLive = Boolean(value.active);
+    });
     try {
       const lastAssistantByRun = new Map();
       messages.forEach((message) => {
         if (message.role === 'assistant' && message.runId) lastAssistantByRun.set(message.runId, message);
       });
-      const runIds = new Set([...reasoningByRun.keys(), ...runItems.keys()]);
+      const reasoningRunIds = new Set(reasoningEntries.map((entry) => entry.runId));
+      const runIds = new Set([...reasoningRunIds, ...runItems.keys()]);
       for (const runId of runIds) {
-        const reasoning = reasoningByRun.get(runId) || { parts: [], active: false, at: null };
+        const reasoning = runReasoning.get(runId) || { parts: [], active: false, at: null };
         const thinking = longText(reasoning.parts.join('\n\n').trim(), 24000);
         const items = runItems.get(runId) || [];
         const tools = items.filter((item) => item.type !== 'file_change').map(deepAiMessageTool);
@@ -1261,10 +1302,6 @@ async function deepAiConversation(id) {
         if (!thinking && !tools.length && !changes.length) continue;
         const existing = lastAssistantByRun.get(runId);
         if (existing) {
-          if (thinking) {
-            existing.thinking = thinking;
-            existing.thinkingLive = Boolean(reasoning.active);
-          }
           if (tools.length) existing.tools = tools;
           if (changes.length) {
             existing.changes = changes;
@@ -1307,7 +1344,8 @@ async function deepAiConversation(id) {
   if (!data) return null;
   const { thread, messages, activityItems, changedFiles, latest, statusInput, sessionInfo } = data;
   if (!thread && !messages.length) return null;
-  const model = deepAiModel(thread && thread.model);
+  const titleOverride = getChatOverride('deepai', id) || {};
+  const model = deepAiModel(titleOverride.model || (thread && thread.model));
   const latestError = statusInput.latestError || null;
   const status = deepAiStatus({
     threadId: id,
@@ -1345,7 +1383,6 @@ async function deepAiConversation(id) {
       }
     }
   }
-  const titleOverride = getChatOverride('deepai', id) || {};
   return {
     id,
     provider: 'deepai',
@@ -1399,7 +1436,8 @@ async function deepAiLiveSnapshots(includeCompleted) {
   if (!rows) return [];
   const snapshots = rows.map(({ row, latest, activityItems, changedFiles, statusInput }) => {
     const threadId = String(row.thread_id);
-    const model = deepAiModel(row.model);
+    const titleOverride = getChatOverride('deepai', threadId) || {};
+    const model = deepAiModel(titleOverride.model || row.model);
     const status = deepAiStatus({
       threadId,
       threadRow: row,
@@ -1412,7 +1450,6 @@ async function deepAiLiveSnapshots(includeCompleted) {
       nowMs,
     });
     const liveError = statusInput.latestError || null;
-    const titleOverride = getChatOverride('deepai', threadId) || {};
     return {
       provider: 'deepai',
       id: threadId,
@@ -2951,7 +2988,7 @@ async function startOpencodeRun(options = {}) {
   if (!isSafeOpencodeModel(model)) throw new Error('Choose a valid OpenCode model.');
   if (!OPENCODE_EFFORTS.includes(effort)) throw new Error('OpenCode effort must be low, high, or max.');
   if (!message) throw new Error('Write a message first.');
-  if (message.length > 8000) throw new Error('Message is too long (8000 characters max).');
+  if (message.length > MAX_CHAT_MESSAGE_CHARS) throw new Error(`Message is too long (${MAX_CHAT_MESSAGE_CHARS} characters max).`);
   if (!fs.existsSync(OPENCODE_EXE)) throw new Error('OpenCode CLI was not found on this computer.');
 
   const args = ['run', '--session', sessionId, '--model', `${model}#${effort}`, '--auto'];
@@ -3882,10 +3919,12 @@ export async function sendChatMessage(provider, threadId, message, attachments) 
   const rawBody = typeof message === 'string' ? message.trim() : '';
   const body = rawBody || (files.length ? 'Please review the attached files.' : '');
   if (!body) throw new Error('Write a message first.');
-  if (body.length > 8000) throw new Error('Message is too long (8000 characters max).');
+  if (body.length > MAX_CHAT_MESSAGE_CHARS) throw new Error(`Message is too long (${MAX_CHAT_MESSAGE_CHARS} characters max).`);
   if (custom) return sendCustomChat(custom, id, body, files);
   const prompt = withAttachmentNote(body, files);
-  if (key === 'deepai') return sendDeepAi(id, prompt);
+  if (key === 'deepai') {
+    return sendDeepAi(id, prompt);
+  }
   if (key === 'opencode') return sendOpencode(id, prompt);
   return sendFreebuff(id, prompt);
 }
@@ -3926,15 +3965,18 @@ export async function configureChatModel(provider, threadId, model, effort) {
     const cleanModel = modelValue.startsWith('deepai/') ? modelValue.slice('deepai/'.length) : modelValue;
     if (!SAFE_MODEL_ID.test(cleanModel)) throw new Error('Choose a valid DeepAI model.');
     if (!EFFORT_VALUES.includes(effortValue)) throw new Error('DeepAI effort must be one of: ' + EFFORT_VALUES.join(', ') + '.');
-    const parsed = await callDeepAiHelper([
+    const modelName = deepAiModelLabel(cleanModel) || cleanModel;
+    await callDeepAiHelper([
       'configure', '--thread', id, '--model', cleanModel, '--effort', effortValue,
     ], 45000, 'DeepAI did not switch the model in time.');
+    const existing = getChatOverride('deepai', id) || {};
+    setChatOverride('deepai', id, { ...existing, model: cleanModel, modelName });
     return {
       ok: true,
       provider: 'deepai',
       threadId: id,
       model: cleanModel,
-      modelName: deepAiModelLabel(cleanModel) || cleanModel,
+      modelName,
       effort: effortValue,
       message: 'Model updated.',
     };
@@ -4036,7 +4078,7 @@ export async function createChat(input) {
   const modelValue = text(input.model, 160);
   const effortValue = text(input.effort, 20) || 'max';
   if (!message) throw new Error('Write a message first.');
-  if (message.length > 8000) throw new Error('Message is too long (8000 characters max).');
+  if (message.length > MAX_CHAT_MESSAGE_CHARS) throw new Error(`Message is too long (${MAX_CHAT_MESSAGE_CHARS} characters max).`);
   if (!title) throw new Error('Write a message first.');
   const modelCheck = provider.indexOf('custom-') === 0 ? SAFE_CUSTOM_MODEL_ID : SAFE_MODEL_ID;
   if (!modelValue || !modelCheck.test(modelValue)) throw new Error('Choose a valid model.');
@@ -4045,6 +4087,7 @@ export async function createChat(input) {
     const cleanModel = modelValue.startsWith('deepai/') ? modelValue.slice('deepai/'.length) : modelValue;
     if (!SAFE_MODEL_ID.test(cleanModel)) throw new Error('Choose a valid DeepAI model.');
     if (!EFFORT_VALUES.includes(effortValue)) throw new Error('DeepAI effort must be one of: ' + EFFORT_VALUES.join(', ') + '.');
+    const modelName = deepAiModelLabel(cleanModel) || cleanModel;
     const cwd = createChatFolder('deepai', title);
     let parsed;
     try {
@@ -4059,7 +4102,7 @@ export async function createChat(input) {
     const threadId = String(parsed.threadId);
     try {
       const existing = getChatOverride('deepai', threadId) || {};
-      setChatOverride('deepai', threadId, { ...existing, cwd });
+      setChatOverride('deepai', threadId, { ...existing, cwd, model: cleanModel, modelName });
     } catch {   }
     if (!explicitTitle) scheduleDeepAiTitleRegeneration(threadId);
     return {
@@ -4068,7 +4111,7 @@ export async function createChat(input) {
       threadId,
       title,
       model: cleanModel,
-      modelName: deepAiModelLabel(cleanModel) || cleanModel,
+      modelName,
       effort: effortValue,
       status: parsed.status || 'running',
       cwd,

@@ -940,7 +940,7 @@
 
 .chat-input {
   min-height: 34px;
-  max-height: 168px;
+  max-height: min(55dvh, 520px);
   flex: 1 1 auto;
   padding: 7px 0;
   resize: none;

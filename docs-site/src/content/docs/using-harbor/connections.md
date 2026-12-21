@@ -44,6 +44,8 @@ The **Updates** button checks `prsevend/harbor` on GitHub and copies the newer r
 
 After copying, it updates the bundled Harbor skill and runs `npm install --global freebuff-mcp@latest` when the Freebuff MCP bridge is missing, so Freebuff chat, the Harbor skill and agent spawning keep working after an update. Harbor runs the same checks at startup when pieces are missing. If needed, it installs the bridge under `<data>/mcp` for the current user, then remembers the path in `data/mcp-bridge.json`.
 
+The Updates card also has an **Install dependencies** button next to the update buttons. It installs Freebuff Desktop, Freebuff CLI, the Freebuff MCP bridge, DeepAI Code, and the Harbor skill. Winget has no DeepAI Code or Freebuff package, so Harbor uses the official installers and npm.
+
 Restart Harbor after an update. To install the bridge manually, run the npm command in a terminal or use the **Install MCP** button in Settings.
 
 ## Outbound requests
@@ -54,5 +56,5 @@ Harbor makes outbound requests only for these features:
 - **Test connection** checks.
 - Now-playing cover art lookup (YouTube Music, then iTunes Search).
 - The update check and install.
-- Dependency installs (npm for the Freebuff CLI and MCP bridge, and the official DeepAI Code installer download) at startup, from Settings, or during an update.
+- Dependency installs (npm for the Freebuff CLI and MCP bridge, and the official Freebuff Desktop and DeepAI Code installer downloads) at startup, from Settings, or during an update.
 - The Freebuff usage lookup.

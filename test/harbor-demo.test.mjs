@@ -19,9 +19,12 @@ test("dashboard page loads harbor-demo.js before app.js", () => {
   assert.ok(appAt > demoAt, "harbor-demo.js must load before app.js");
 });
 
-test("HarborDemo exposes GPT, Claude, DeepSeek, Harness and Antigravity providers", () => {
+test("HarborDemo exposes Codex, Claude Code, DeepSeek Harness and Antigravity providers", () => {
   const ids = HarborDemo.providerIds;
-  ["gpt", "claude", "deepseek", "harness", "antigravity"].forEach(function (id) {
+  assert.ok(ids.includes("deepseek"));
+  assert.equal(ids.includes("harness"), false);
+  assert.equal(ids.includes("gpt"), false);
+  ["codex", "claude", "deepseek", "antigravity"].forEach(function (id) {
     assert.ok(ids.includes(id), "missing demo provider " + id);
     assert.ok(HarborDemo.modelsFor(id).length > 0, "missing models for " + id);
   });
@@ -32,7 +35,10 @@ test("HarborDemo state carries fake usage, limits, agents and parent links", () 
   const state = HarborDemo.state(now);
   assert.equal(state.demo, true);
   assert.equal(state.connections.length, 0);
-  assert.equal(state.providers.length, 5);
+  assert.equal(state.providers.length, 4);
+  assert.equal(state.providers.find(function (provider) { return provider.id === "codex"; }).name, "Codex");
+  assert.equal(state.providers.find(function (provider) { return provider.id === "claude"; }).name, "Claude Code");
+  assert.equal(state.providers.find(function (provider) { return provider.id === "deepseek"; }).name, "DeepSeek Harness");
   state.providers.forEach(function (provider) {
     assert.ok(provider.tokens.total > 0);
     assert.ok(provider.costUsd > 0);
@@ -59,20 +65,33 @@ test("HarborDemo conversations work as fake chats and accept demo replies", asyn
   const list = HarborDemo.conversations(now);
   assert.ok(list.length >= 5);
   const providers = new Set(list.map(function (item) { return item.provider; }));
-  ["gpt", "claude", "deepseek", "harness", "antigravity"].forEach(function (id) { assert.ok(providers.has(id)); });
+  ["codex", "claude", "deepseek", "antigravity"].forEach(function (id) { assert.ok(providers.has(id)); });
+  assert.equal(providers.has("harness"), false);
   const first = HarborDemo.conversation(list[0].provider, list[0].id, now);
   assert.ok(first && first.messages.length >= 2);
   assert.equal(HarborDemo.isDemoConversation(first), true);
+  const deepseekChats = list.filter(function (item) { return item.provider === "deepseek"; });
+  assert.ok(deepseekChats.length >= 1);
+  deepseekChats.forEach(function (item) {
+    const chat = HarborDemo.conversation(item.provider, item.id, now);
+    const replies = chat.messages.filter(function (message) { return message.role === "assistant"; });
+    assert.ok(replies.length >= 1);
+    replies.forEach(function (message) {
+      assert.ok(String(message.thinking || "").trim().length > 0, "demo chat reply needs thinking");
+    });
+  });
 
   const created = HarborDemo.createConversation({ provider: "claude", model: "claude-sonnet-5-5" }, "Hello demo");
   assert.equal(created.provider, "claude");
   assert.equal(created.messages[0].text, "Hello demo");
   assert.ok(created.messages[1].text.includes("Demo reply"));
+  assert.ok(String(created.messages[1].thinking || "").trim().length > 0);
   const result = await HarborDemo.sendMessage(created, "Follow up");
   assert.equal(result.ok, true);
   const updated = HarborDemo.conversation("claude", created.id);
   assert.equal(updated.messages.length, 4);
   assert.ok(updated.messages[3].text.includes("Follow up"));
+  assert.ok(String(updated.messages[3].thinking || "").trim().length > 0);
 
   const baseResult = await HarborDemo.sendMessage(first, "Base chat follow up");
   assert.equal(baseResult.ok, true);

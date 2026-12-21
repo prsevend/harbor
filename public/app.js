@@ -1883,12 +1883,12 @@
     }
     return {
       root: {
-        name: "Buffy",
+        name: "Harbor",
         role: "Main AI",
         runtime: "Freebuff coding agent \u00b7 Harbor local runtime",
         host: window.location.host || "127.0.0.1:5573",
         cwd: cwd,
-        icon: typeof window.harborIconSvg === "function" ? window.harborIconSvg("provider", "freebuff") : null,
+        icon: "harbor-mark.svg",
         chatUrl: "freebuff://open",
         codeUrl: cwd ? "vscode://file/" + cwd : ""
       },
@@ -1944,7 +1944,7 @@
     const intro = el("div", "tree-intro");
     const copy = el("div", "tree-intro-copy");
     copy.appendChild(el("h2", "tree-intro-title", "Agent tree"));
-    copy.appendChild(el("p", "tree-intro-text", "Buffy is the main AI for this Harbor. The tree flows down from Buffy to each provider and its agents. Agents spawned from an active conversation branch out from that conversation, and agents spawned from another agent branch out from that agent. Hover or tap a node for details and chat. Drag to pan. Scroll or pinch to zoom. Right-click a node to pin, rename, delete or chat via MCP. Idle nodes leave the tree after 45 minutes unless pinned."));
+    copy.appendChild(el("p", "tree-intro-text", "Harbor is the main AI for this app. The tree flows down from Harbor to each provider and its agents. Agents spawned from an active conversation branch out from that conversation, and agents spawned from another agent branch out from that agent. Hover or tap a node for details and chat. Drag to pan. Scroll or pinch to zoom. Right-click a node to pin, rename, delete or chat via MCP. Idle nodes leave the tree after 45 minutes unless pinned."));
     intro.appendChild(copy);
     app.treeMeta = el("div", "tree-meta");
     attr(app.treeMeta, "aria-label", "Tree summary");
@@ -2041,7 +2041,17 @@
     return JSON.stringify(renderSignatureData({ section: app.section, data: app.data || null }, false));
   }
 
+  let contentRenderActive = false;
+  let contentRenderPending = false;
+  let contentRenderPendingOptions = null;
+
   function renderContent(options) {
+    if (contentRenderActive) {
+      contentRenderPending = true;
+      contentRenderPendingOptions = options || contentRenderPendingOptions;
+      return;
+    }
+    contentRenderActive = true;
     const typing = captureTyping();
     try {
       const rendered = renderContentView(options);
@@ -2049,6 +2059,13 @@
       else app.renderedSignature = currentViewSignature();
     } finally {
       restoreTyping(typing);
+      contentRenderActive = false;
+      if (contentRenderPending) {
+        contentRenderPending = false;
+        const pendingOptions = contentRenderPendingOptions;
+        contentRenderPendingOptions = null;
+        renderContent(pendingOptions);
+      }
     }
   }
 
@@ -3464,7 +3481,7 @@
     let host = wrap;
     if (valid.length > 4) {
       const group = el("details", "chat-tools-group");
-      wireDetail(group, baseKey + "|tools-group", live || hasRunning);
+      wireDetail(group, "v2|" + baseKey + "|tools-group", false);
       const summary = el("summary", "chat-tools-summary");
       summary.appendChild(makeIcon("terminal"));
       summary.appendChild(el("span", "", "Tool calls (" + valid.length + ")"));
@@ -3480,7 +3497,7 @@
       const kind = chatToolKind(tool);
       const details = el("details", "chat-tool" + (running ? " is-live" : ""));
       details.title = textValue(tool.toolName) || label;
-      wireDetail(details, baseKey + "|tool|" + index + "|" + label, running);
+      wireDetail(details, "v2|" + baseKey + "|tool|" + index + "|" + label, false);
       const summary = el("summary", "chat-tool-summary");
       summary.appendChild(makeIcon(chatToolIcon(tool)));
       summary.appendChild(el("span", "chat-tool-name", label));
@@ -3898,7 +3915,7 @@
       const body = el("div", "chat-msg-body");
       if (textValue(message.thinking) || message.thinkingLive) {
         const details = el("details", "chat-thinking" + (message.thinkingLive ? " is-live" : ""));
-        wireDetail(details, baseKey + "|thinking", Boolean(message.thinkingLive));
+        wireDetail(details, baseKey + "|thinking", true);
         const summary = el("summary", "chat-thinking-summary");
         if (message.thinkingLive) summary.appendChild(el("span", "status-dot is-live"));
         summary.appendChild(el("span", "", message.thinkingLive ? "Thinking\u2026" : "Thinking"));
@@ -4328,6 +4345,9 @@
 
 
   function fillChatModelOptions(select, providerId, currentModel, fallbackLabel) {
+    select.dataset.harborSelectSearch = "on";
+    select.dataset.harborSelectSearchPlaceholder = "Search models\u2026";
+    select.dataset.harborSelectSearchLabel = "Search models and providers";
     const models = unifiedChatModels();
     const groups = [];
     const byProvider = new Map();
@@ -4979,8 +4999,13 @@
   function autoGrowComposer(input, minHeight, maxHeight) {
     if (!input) return;
     const min = Number.isFinite(minHeight) ? minHeight : 48;
-    const max = Number.isFinite(maxHeight) ? maxHeight : 210;
+    let max = Number.isFinite(maxHeight) ? maxHeight : Infinity;
     input.style.height = "auto";
+    try {
+      const cssMax = parseFloat(window.getComputedStyle(input).maxHeight);
+      if (Number.isFinite(cssMax) && cssMax > 0) max = Math.min(max, cssMax);
+    } catch (error) { /* ignore */ }
+    if (!Number.isFinite(max)) max = 520;
     const next = Math.min(Math.max(input.scrollHeight || 0, min), max);
     input.style.height = next + "px";
   }
@@ -5274,9 +5299,10 @@
     input.value = value;
     if (input.classList.contains("chat-new-message")) {
       app.newChat.message = value;
-      autoGrowComposer(input, 36, 160);
+      autoGrowComposer(input, 36);
     } else {
       app.chat.draft = value;
+      autoGrowComposer(input, 34);
       updateChatComposerState();
     }
   }
@@ -5623,7 +5649,7 @@
     messageInput.value = app.newChat.message || "";
     messageInput.addEventListener("input", function () {
       app.newChat.message = messageInput.value;
-      autoGrowComposer(messageInput, 36, 160);
+      autoGrowComposer(messageInput, 36);
       if (errorNode && !errorNode.hidden) { errorNode.hidden = true; errorNode.textContent = ""; app.newChat.error = null; }
       updateChatSlashMenu(messageInput);
     });
@@ -5659,7 +5685,7 @@
     errorNode.textContent = app.newChat.error || "";
     form.appendChild(errorNode);
     wrap.appendChild(form);
-    window.requestAnimationFrame(function () { autoGrowComposer(messageInput, 36, 160); });
+    window.requestAnimationFrame(function () { autoGrowComposer(messageInput, 36); });
     return wrap;
   }
 
@@ -6156,6 +6182,7 @@
     attr(input, "aria-label", "Message " + (textValue(conversation.title) || "agent"));
     input.addEventListener("input", function () {
       app.chat.draft = input.value;
+      autoGrowComposer(input, 34);
       updateChatComposerState();
       updateChatSlashMenu(input);
     });
@@ -6222,6 +6249,7 @@
     renderChatAttachments();
     renderChatQueue();
     updateChatComposerState();
+    window.requestAnimationFrame(function () { autoGrowComposer(input, 34); });
   }
 
   function updateChatComposerState() {
@@ -7869,7 +7897,7 @@
     app.chat.error = null;
     app.chat.draft = "";
     const input = app.chat.dom && app.chat.dom.input;
-    if (input && input.isConnected) input.value = "";
+    if (input && input.isConnected) setComposerValue(input, "");
     clearChatAttachments();
     saveChatQueues();
     renderChatAttachments();
@@ -7920,7 +7948,7 @@
     const sentPreviews = new Map();
     if (!fromQueue) {
       app.chat.draft = "";
-      if (input) input.value = "";
+      if (input) setComposerValue(input, "");
       const sentIds = new Set(attachments.map(function (file) { return file.id; }));
       const keptAttachments = [];
       (app.chat.attachments || []).forEach(function (item) {
@@ -7953,7 +7981,7 @@
           app.chat.draft = "";
           app.chat.error = null;
           app.chat.localError = null;
-          if (input && input.isConnected) input.value = "";
+          if (input && input.isConnected) setComposerValue(input, "");
           renderChatAttachments();
         }
         app.chat.error = null;
@@ -7987,7 +8015,7 @@
         renderChatQueue();
       } else if (!fromQueue) {
         app.chat.draft = message;
-        if (input && input.isConnected) input.value = message;
+        if (input && input.isConnected) setComposerValue(input, message);
         const known = new Set((app.chat.attachments || []).map(function (item) { return item && item.id; }));
         attachments.slice().reverse().forEach(function (file) {
           if (file && file.id && !known.has(file.id)) {
@@ -8806,6 +8834,9 @@
   }
 
   function fillModelSelect(select, providerId, currentModel, currentEffort) {
+    select.dataset.harborSelectSearch = "on";
+    select.dataset.harborSelectSearchPlaceholder = "Search models\u2026";
+    select.dataset.harborSelectSearchLabel = "Search models";
     const models = chatModelOptions(providerId);
     select.replaceChildren();
     models.forEach(function (model) {
@@ -8950,7 +8981,7 @@
       applyHarborDemo();
       announce(demoToggle.checked ? "HarborDemo on. Showing example data." : "HarborDemo off. Showing real local data.");
     });
-    const demoRow = settingsField("HarborDemo", "Example setting: show fake stats, usage, agents, chats and tree for GPT, Claude, DeepSeek, Harness and Antigravity. Turn off to return to real local data.", demoToggle);
+    const demoRow = settingsField("HarborDemo", "Example setting: show fake stats, usage, agents, chats and tree for Codex, Claude Code, DeepSeek Harness and Antigravity. Turn off to return to real local data.", demoToggle);
     demoRow.classList.add("settings-demo-row");
     section.appendChild(demoRow);
     return section;
@@ -9559,7 +9590,7 @@
     const title = el("h3", "setting-label", "Updates");
     title.id = "updateTitle";
     head.appendChild(title);
-    head.appendChild(el("p", "drawer-intro", "Update Harbor to a newer version. Your data folder, connections, PIN, and browser settings are kept."));
+    head.appendChild(el("p", "drawer-intro", "Update Harbor to a newer version. Your data folder, connections, PIN, and browser settings are kept. Install dependencies installs missing tools: Freebuff Desktop, Freebuff CLI, the Freebuff MCP bridge, and DeepAI Code."));
     section.appendChild(head);
     const row = el("div", "update-actions");
     const status = el("p", "update-status");
@@ -9571,11 +9602,18 @@
     apply.type = "button";
     const cancel = el("button", "btn btn-sm update-cancel-btn", "Cancel");
     cancel.type = "button";
+    const deps = el("button", "btn btn-sm update-deps-btn", "Install dependencies");
+    deps.type = "button";
     row.appendChild(check);
     row.appendChild(apply);
     row.appendChild(cancel);
+    row.appendChild(deps);
     section.appendChild(row);
     section.appendChild(status);
+    const depsStatus = el("p", "update-status update-deps-status");
+    attr(depsStatus, "role", "status");
+    attr(depsStatus, "aria-live", "polite");
+    section.appendChild(depsStatus);
     function paint() {
       const state = app.update;
       status.hidden = !state.message;
@@ -9588,7 +9626,27 @@
       apply.textContent = state.applying ? "Updating…" : (state.confirmApply ? "Confirm update" : "Update Harbor");
       cancel.hidden = !state.applyAvailable || !state.confirmApply || state.applying;
       cancel.disabled = state.checking || state.applying;
+      const dstate = app.dependencies;
+      deps.disabled = Boolean(dstate.busy);
+      deps.textContent = dstate.busy ? "Installing dependencies…" : "Install dependencies";
+      let depsNote = "";
+      let depsTone = "";
+      if (dstate.busy) {
+        depsNote = "Installing Freebuff Desktop, Freebuff CLI, the Freebuff MCP bridge, and DeepAI Code. Official installers download and can take a few minutes.";
+        depsTone = " is-pending";
+      } else if (dstate.message || dstate.error) {
+        depsNote = dstate.message || dstate.error;
+        depsTone = dstate.tone === "error" || dstate.error ? " is-error" : (dstate.tone === "success" ? " is-success" : "");
+      }
+      depsStatus.hidden = !depsNote;
+      depsStatus.className = "update-status update-deps-status" + depsTone;
+      depsStatus.textContent = depsNote;
     }
+    deps.addEventListener("click", function () {
+      if (app.dependencies.busy) return;
+      installDependencies();
+    });
+    dom.updateDepsPaint = paint;
     check.addEventListener("click", async function () {
       if (app.update.checking || app.update.applying) return;
       app.update.checking = true;
@@ -9687,6 +9745,14 @@
           : "Runs role agents in separate DeepAI Code conversations."
       },
       {
+        name: "Freebuff Desktop",
+        ready: Boolean(freebuff.desktopInstalled),
+        state: freebuff.desktopInstalled ? "Found" : "Not installed",
+        note: freebuff.desktopInstalled
+          ? (textValue(freebuff.desktop) || "Desktop app found")
+          : "Installs the official Freebuff Desktop app with its installer."
+      },
+      {
         name: "Freebuff CLI",
         ready: Boolean(freebuff.cliInstalled),
         state: freebuff.cliInstalled ? "Found" : "Not installed",
@@ -9706,6 +9772,7 @@
   }
 
   function paintDependenciesSection() {
+    if (typeof dom.updateDepsPaint === "function") dom.updateDepsPaint();
     const body = dom.dependenciesBody;
     if (!body || !body.isConnected) return;
     const state = app.dependencies;
@@ -9739,7 +9806,7 @@
     let note = "";
     let tone = "";
     if (state.busy) {
-      note = "Installing missing tools. DeepAI Code downloads its official installer and can take a few minutes.";
+      note = "Installing missing tools. Freebuff Desktop, Freebuff CLI, and DeepAI Code download official installers and can take a few minutes.";
       tone = " is-pending";
     } else if (state.message || state.error) {
       const raw = state.message || state.error;
@@ -9766,7 +9833,7 @@
     const title = el("h3", "setting-label", "Harbor skill and dependencies");
     title.id = "dependenciesTitle";
     head.appendChild(title);
-    head.appendChild(el("p", "drawer-intro", "The Harbor skill runs coding work in DeepAI Code and Freebuff CLI. Install what is missing on this computer."));
+    head.appendChild(el("p", "drawer-intro", "The Harbor skill runs coding work in DeepAI Code and Freebuff. Install what is missing on this computer: the Harbor skill, Freebuff Desktop, Freebuff CLI, the Freebuff MCP bridge, and DeepAI Code."));
     section.appendChild(head);
     const body = el("div", "dependencies-body");
     body.id = "dependenciesBody";
@@ -10380,6 +10447,7 @@
     dom.securityBody = null;
     dom.dependenciesBody = null;
     dom.dependenciesButton = null;
+    dom.updateDepsPaint = null;
     dom.mcpUi = null;
     const page = el("div", "settings-page");
     const intro = el("div", "settings-page-head");
@@ -11318,6 +11386,9 @@
     const modelField = el("label", "spawn-field");
     modelField.appendChild(el("span", "spawn-field-label", "Model"));
     const modelSelect = el("select", "settings-select spawn-model");
+    modelSelect.dataset.harborSelectSearch = "on";
+    modelSelect.dataset.harborSelectSearchPlaceholder = "Search models\u2026";
+    modelSelect.dataset.harborSelectSearchLabel = "Search models";
     const models = chatModelOptions("deepai");
     models.forEach(function (item) {
       const option = el("option", "", item.label);

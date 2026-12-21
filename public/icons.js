@@ -43,7 +43,6 @@
     "anthropic": "/icons/claude.svg",
     "deepseek": "/icons/deepseek.svg",
     "gpt": "/icons/openai.svg",
-    "harness": "/icons/deepseek.svg",
     "antigravity": "/icons/spark.svg",
     "qwen": "/icons/qwen.svg",
     "zhipu": "/icons/zhipu.svg",

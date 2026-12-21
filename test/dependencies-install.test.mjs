@@ -42,7 +42,7 @@ fs.writeFileSync(npmMock, [
 const managedKeys = [
   'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HARBOR_DATA_DIR',
   'HARBOR_SKILL_DIR', 'HARBOR_AGENTS_MCP', 'HARBOR_FREEBUFF_CLI', 'HARBOR_FREEBUFF_BRIDGE',
-  'HARBOR_FREEBUFF_PACKAGE', 'HARBOR_DEEPAI_APP', 'HARBOR_TEST_CALLS', 'HARBOR_TEST_FAIL',
+  'HARBOR_FREEBUFF_PACKAGE', 'HARBOR_DEEPAI_APP', 'HARBOR_FREEBUFF_DESKTOP_APP', 'HARBOR_TEST_CALLS', 'HARBOR_TEST_FAIL',
   'HARBOR_MCP_NPM_CLI', 'HARBOR_MCP_AUTO_INSTALL', 'HARBOR_DEPS_AUTO_INSTALL',
   'HARBOR_DEEPAI_DB', 'npm_config_prefix', 'NPM_CONFIG_PREFIX',
 ];
@@ -71,6 +71,7 @@ function resetEnv(name) {
   process.env.HARBOR_FREEBUFF_BRIDGE = path.join(dir, 'global', 'node_modules', 'freebuff-mcp', 'dist', 'src', 'cli.js');
   process.env.HARBOR_FREEBUFF_PACKAGE = path.join(dir, 'global', 'node_modules', 'freebuff-mcp', 'package.json');
   process.env.HARBOR_DEEPAI_APP = path.join(dir, 'Programs', 'deepai-code-desktop', 'DeepAI Code.exe');
+  process.env.HARBOR_FREEBUFF_DESKTOP_APP = path.join(dir, 'Programs', '@codebufffreebuff-desktop', 'Freebuff.exe');
   return { dir, home };
 }
 
@@ -81,6 +82,24 @@ function npmCalls(dir) {
 }
 
 function mockDeepai(appPath, calls) {
+  return {
+    platform: 'win32',
+    arch: 'x64',
+    waitMs: 200,
+    download: async (url, dest) => {
+      calls.push({ type: 'download', url });
+      fs.writeFileSync(dest, 'fake installer');
+    },
+    runInstaller: async (file, args) => {
+      calls.push({ type: 'run', file, args });
+      fs.mkdirSync(path.dirname(appPath), { recursive: true });
+      fs.writeFileSync(appPath, 'fake app');
+      return { code: 0, stdout: '', stderr: '' };
+    },
+  };
+}
+
+function mockFreebuffDesktop(appPath, calls) {
   return {
     platform: 'win32',
     arch: 'x64',
@@ -209,6 +228,7 @@ test('autoEnsureHarborDependencies refreshes outdated skill files and the harbor
     [process.env.HARBOR_FREEBUFF_BRIDGE, 'console.log("mcp");\n'],
     [process.env.HARBOR_FREEBUFF_PACKAGE, JSON.stringify({ name: 'freebuff-mcp', version: '1.2.3' })],
     [process.env.HARBOR_DEEPAI_APP, 'app'],
+    [process.env.HARBOR_FREEBUFF_DESKTOP_APP, 'app'],
   ]) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, data);
@@ -242,23 +262,29 @@ test('autoEnsureHarborDependencies refreshes outdated skill files and the harbor
   });
 });
 
-test('installHarborDependencies installs Freebuff CLI, MCP bridge, DeepAI Code, and the Harbor skill', async () => {
+test('installHarborDependencies installs Freebuff CLI, MCP bridge, Freebuff Desktop, DeepAI Code, and the Harbor skill', async () => {
   const { home, dir } = resetEnv('full-install');
   const deepaiCalls = [];
+  const desktopCalls = [];
   const before = deps.harborDependencyStatus();
   assert.equal(before.ready, false);
   assert.equal(before.skill.installed, false);
   assert.equal(before.freebuff.cliInstalled, false);
+  assert.equal(before.freebuff.desktopInstalled, false);
   assert.equal(before.freebuff.mcpInstalled, false);
   assert.equal(before.deepai.installed, false);
 
-  const result = await deps.installHarborDependencies({ deepai: mockDeepai(process.env.HARBOR_DEEPAI_APP, deepaiCalls) });
+  const result = await deps.installHarborDependencies({
+    deepai: mockDeepai(process.env.HARBOR_DEEPAI_APP, deepaiCalls),
+    desktop: mockFreebuffDesktop(process.env.HARBOR_FREEBUFF_DESKTOP_APP, desktopCalls),
+  });
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.ready, true);
   assert.equal(result.changed, true);
-  assert.equal(result.message, 'Installed Harbor skill, Freebuff CLI, Freebuff MCP bridge, and DeepAI Code.');
+  assert.equal(result.message, 'Installed Harbor skill, Freebuff CLI, Freebuff MCP bridge, Freebuff Desktop, and DeepAI Code.');
   assert.equal(result.components.freebuffCli.installed, true);
   assert.equal(result.components.freebuffMcp.installed, true);
+  assert.equal(result.components.freebuffDesktop.installed, true);
   assert.equal(result.components.deepai.installed, true);
   assert.equal(result.components.skill.installed, true);
   assert.equal(result.components.skill.changed, true);
@@ -266,11 +292,16 @@ test('installHarborDependencies installs Freebuff CLI, MCP bridge, DeepAI Code, 
     ['install', '--global', 'freebuff@latest'],
     ['install', '--global', 'freebuff-mcp@latest'],
   ]);
+  assert.equal(desktopCalls.length, 2);
+  assert.equal(desktopCalls[0].type, 'download');
+  assert.equal(desktopCalls[0].url, 'https://freebuff.com/api/desktop/download/windows');
+  assert.deepEqual(desktopCalls[1].args, ['/S']);
   assert.equal(deepaiCalls.length, 2);
   assert.equal(deepaiCalls[0].type, 'download');
   assert.equal(deepaiCalls[0].url, 'https://deepai.org/download/deepai-code/windows-x64');
   assert.deepEqual(deepaiCalls[1].args, ['/S']);
   assert.equal(fs.existsSync(process.env.HARBOR_FREEBUFF_CLI), true);
+  assert.equal(fs.existsSync(process.env.HARBOR_FREEBUFF_DESKTOP_APP), true);
   assert.equal(fs.existsSync(process.env.HARBOR_DEEPAI_APP), true);
   assert.equal(fs.existsSync(path.join(home, '.agents', 'skills', 'harbor', 'SKILL.md')), true);
   const config = JSON.parse(fs.readFileSync(path.join(home, '.agents', 'mcp.json'), 'utf8'));
@@ -278,12 +309,16 @@ test('installHarborDependencies installs Freebuff CLI, MCP bridge, DeepAI Code, 
   assert.ok(config.mcpServers.freebuff);
   assert.equal(config.mcpServers.freebuff.env.FREEBUFF_CLI_PATH, process.env.HARBOR_FREEBUFF_CLI);
 
-  const second = await deps.installHarborDependencies({ deepai: mockDeepai(process.env.HARBOR_DEEPAI_APP, deepaiCalls) });
+  const second = await deps.installHarborDependencies({
+    deepai: mockDeepai(process.env.HARBOR_DEEPAI_APP, deepaiCalls),
+    desktop: mockFreebuffDesktop(process.env.HARBOR_FREEBUFF_DESKTOP_APP, desktopCalls),
+  });
   assert.equal(second.ok, true, JSON.stringify(second));
   assert.equal(second.changed, false);
   assert.equal(second.alreadyInstalled, true);
   assert.equal(second.message, 'All dependencies are already installed.');
   assert.equal(npmCalls(dir).length, 2, 'second run should not call npm');
+  assert.equal(desktopCalls.length, 2, 'second run should not download Freebuff Desktop');
   assert.equal(deepaiCalls.length, 2, 'second run should not download DeepAI Code');
 });
 
@@ -335,6 +370,56 @@ test('installDeepAiCode handles an existing app, Linux AppImage install, and dow
   const local = path.join(dir, 'LocalAppData');
   const candidates = deps.deepAiAppCandidates('win32', { LOCALAPPDATA: local, HARBOR_DEEPAI_APP: '' });
   assert.deepEqual(candidates, [path.join(local, 'Programs', 'deepai-code-desktop', 'DeepAI Code.exe')]);
+});
+
+test('installFreebuffDesktop handles an existing app, Linux AppImage install, and download errors', async () => {
+  const { dir } = resetEnv('freebuff-desktop-cases');
+  const existing = path.join(dir, 'existing', 'Freebuff.exe');
+  fs.mkdirSync(path.dirname(existing), { recursive: true });
+  fs.writeFileSync(existing, 'app');
+  let downloads = 0;
+  const skipped = await deps.installFreebuffDesktop({
+    platform: 'win32',
+    appPath: existing,
+    download: async () => { downloads += 1; },
+    runInstaller: async () => ({ code: 0 }),
+  });
+  assert.equal(skipped.ok, true);
+  assert.equal(skipped.alreadyInstalled, true);
+  assert.equal(downloads, 0);
+
+  const linuxPath = path.join(dir, 'local-bin', 'freebuff-desktop');
+  let linuxUrl = '';
+  const linux = await deps.installFreebuffDesktop({
+    platform: 'linux',
+    arch: 'x64',
+    appPath: linuxPath,
+    download: async (url, dest) => {
+      linuxUrl = url;
+      fs.writeFileSync(dest, 'fake appimage');
+    },
+  });
+  assert.equal(linux.ok, true, JSON.stringify(linux));
+  assert.equal(linux.installed, true);
+  assert.equal(linux.url, 'https://freebuff.com/api/desktop/download/linux');
+  assert.equal(linuxUrl, 'https://freebuff.com/api/desktop/download/linux');
+  assert.equal(fs.readFileSync(linuxPath, 'utf8'), 'fake appimage');
+
+  const failed = await deps.installFreebuffDesktop({
+    platform: 'win32',
+    arch: 'x64',
+    appPath: path.join(dir, 'missing-app', 'Freebuff.exe'),
+    download: async () => { throw new Error('network offline'); },
+  });
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /Freebuff Desktop install failed: network offline/);
+
+  const arm = deps.freebuffDesktopDownloadUrl('win32', 'arm64');
+  assert.equal(arm, 'https://freebuff.com/api/desktop/download/windows-arm64');
+
+  const local = path.join(dir, 'LocalAppData');
+  const candidates = deps.freebuffDesktopCandidates('win32', { LOCALAPPDATA: local, HARBOR_FREEBUFF_DESKTOP_APP: '' });
+  assert.equal(candidates[0], path.join(local, 'Programs', '@codebufffreebuff-desktop', 'Freebuff.exe'));
 });
 
 test('ensureHarborSkill forwards custom MCP and DeepAI paths to the harbor MCP server', async () => {

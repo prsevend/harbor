@@ -356,9 +356,10 @@ function readDeepAiModels() {
   const sealedModels = piModels.length ? [] : readDeepAiSealedCatalog();
   const source = piModels.length ? piModels : sealedModels;
   const rows = source.length ? source : DEEPAI_FALLBACK_SPECS;
-  return rows
+  const models = rows
     .filter((model) => model && typeof model.id === 'string' && model.id.trim())
     .map(deepAiCatalogModel);
+  return models;
 }
 
 function normalizeEfforts(value, fallback) {

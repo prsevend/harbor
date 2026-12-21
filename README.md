@@ -16,8 +16,8 @@ The server binds to loopback by default; LAN access is opt-in. Harbor sends
 network requests only for features that need them: model discovery and chat for
 providers you configure, Test connection, now-playing cover art lookup, the
 update check/install, dependency installs when a tool is missing (the Harbor
-skill, Freebuff CLI, Freebuff MCP bridge, and DeepAI Code, at startup or from
-Settings), and the Freebuff usage lookup.
+skill, Freebuff Desktop, Freebuff CLI, Freebuff MCP bridge, and DeepAI Code, at
+startup or from Settings), and the Freebuff usage lookup.
 
 The app is locked until you enter the PIN. Before login it shows only the lock
 screen, and every `/api` route except the auth endpoints returns `401`.
@@ -32,8 +32,9 @@ if this readme seems confusing, please go to https://prsevend.github.io/harbor/d
 - Optional local coding apps for local providers. A fresh clone starts with
   the server, Settings, custom provider chat, and file collectors for data
   that exists on your machine. Harbor bundles the Harbor skill (`skills/harbor`)
-  and can install the Freebuff CLI, the Freebuff MCP bridge, and DeepAI Code
-  when they are missing. Harbor does not bundle OpenCode, Claude, or Codex.
+  and can install Freebuff Desktop, the Freebuff CLI, the Freebuff MCP bridge,
+  and DeepAI Code when they are missing. Winget has no DeepAI Code or Freebuff
+  package, so Harbor uses the official installers and npm instead. Harbor does not bundle OpenCode, Claude, or Codex.
   Freebuff and DeepAI sign-in stay in their own apps.
 
 ### Platform support
@@ -64,9 +65,9 @@ the `harbor` and `freebuff` MCP servers in `~/.agents/mcp.json`. It removes the
 old `xqc-swarm` MCP entry.
 
 Harbor checks the dependencies at startup and installs missing pieces in the
-background. Open **Settings > Harbor skill and dependencies > Install
-dependencies** to run the same checks and installs on demand. The installer
-runs these steps:
+background. Open **Settings > Updates > Install dependencies** or **Settings >
+Harbor skill and dependencies > Install dependencies** to run the same checks
+and installs on demand. The installer runs these steps:
 
 - **Harbor skill**: copies `skills/harbor/`, updates the MCP config, and syncs the enabled MCP servers to DeepAI Code's DSH and Pi configs.
 - **Freebuff CLI**: runs `npm install --global freebuff@latest` when
@@ -74,13 +75,20 @@ runs these steps:
 - **Freebuff MCP bridge**: runs `npm install --global freebuff-mcp@latest`. If
   the global install fails, Harbor installs the bridge under `<data>/mcp` for
   the current user and remembers the path in `data/mcp-bridge.json`.
+- **Freebuff Desktop**: downloads and runs the official Freebuff Desktop
+  installer on Windows, installs the disk image on macOS, and installs the
+  official AppImage to `~/.local/bin/freebuff-desktop` on Linux. Open Freebuff
+  once and sign in.
 - **DeepAI Code**: downloads and runs the official DeepAI Code installer on
   Windows, installs the disk image on macOS, and installs the official
   AppImage to `~/.local/bin/deepai-code` on Linux. Open DeepAI Code once and
   sign in.
 
+Winget has no DeepAI Code or Freebuff Desktop/CLI package, so Harbor does not
+use winget for these tools.
+
 Set `HARBOR_DEPS_AUTO_INSTALL=0` to skip the extra startup installs (skill,
-Freebuff CLI, DeepAI Code). Set `HARBOR_MCP_AUTO_INSTALL=0` to skip the
+Freebuff Desktop, Freebuff CLI, DeepAI Code). Set `HARBOR_MCP_AUTO_INSTALL=0` to skip the
 Freebuff MCP bridge install, or set `HARBOR_FREEBUFF_BRIDGE` to use a bridge
 path you manage. The Freebuff card still shows an Install MCP button while the
 bridge is missing. `POST /api/dependencies/install` runs all steps, and
@@ -96,6 +104,7 @@ variables when your files live in another folder:
 | `HARBOR_SKILLS_DIR` | Installed skills listed by the chat slash menu | `~/.agents/skills` |
 | `HARBOR_AGENTS_MCP` | Agent MCP config | `~/.agents/mcp.json` |
 | `HARBOR_DEEPAI_APP` | DeepAI Code desktop executable | Platform default |
+| `HARBOR_FREEBUFF_DESKTOP_APP` | Freebuff Desktop executable | Platform default |
 | `HARBOR_DEEPAI_HELPER` | DeepAI chat, titles, and agent spawn (`deepai-swarm.mjs`) | `~/.agents/skills/harbor/scripts/deepai-swarm.mjs` |
 | `HARBOR_FREEBUFF_CONTACT` | Freebuff agent spawn (`freebuff-contact.mjs`) | `~/.agents/skills/harbor/scripts/freebuff-contact.mjs` |
 | `HARBOR_FREEBUFF_LOCK` | Freebuff spawn lock file | `~/.agents/skills/harbor/.state/freebuff-contact.lock` |
@@ -514,8 +523,9 @@ Add provider to choose an inactive built-in or add a custom one.
 - DeepAI and Freebuff: detected from their local runtime; there is no key field.
   When the Freebuff MCP bridge is missing, the Freebuff card has an Install MCP
   button that runs the bridge install and refreshes the connection. The Harbor
-  skill and dependencies card checks and installs the skill, Freebuff CLI,
-  Freebuff MCP bridge, and DeepAI Code.
+  skill and dependencies card checks and installs the skill, Freebuff Desktop,
+  Freebuff CLI, Freebuff MCP bridge, and DeepAI Code. The Updates card has the
+  same Install dependencies button next to the update buttons.
 - Custom providers: choose the OpenAI SDK or the Anthropic SDK, give a name,
   an optional base URL, and an optional API key. A custom provider never needs
   a key. Saved custom providers appear in the Chat model picker with the chat
@@ -566,7 +576,8 @@ release over the install while skipping `data/`, `.git/`, `node_modules/`, and
 `.env*` files. After copying, it updates the bundled Harbor skill and runs
 `npm install --global freebuff-mcp@latest` when the Freebuff MCP bridge is
 missing, so Freebuff chat, the Harbor skill, and agent spawning keep working
-after an update. Harbor runs the same checks at startup when pieces are
+after an update. Use **Install dependencies** in the Updates card to install
+Freebuff Desktop, Freebuff CLI, the Freebuff MCP bridge, and DeepAI Code. Harbor runs the same checks at startup when pieces are
 missing. If needed, it installs the bridge under `<data>/mcp` for the current
 user, then remembers the path in `data/mcp-bridge.json`. Restart Harbor after
 an update. To install the bridge manually, run the same npm command in a

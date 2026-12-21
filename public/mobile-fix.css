@@ -670,7 +670,7 @@
     width: 100%;
     height: auto;
     min-height: 48px;
-    max-height: 34dvh;
+    max-height: 48dvh;
     flex: 1 1 100%;
     padding: 11px 12px;
     font-size: 16px;
@@ -1691,9 +1691,9 @@
   }
 
   .chat-input {
-    height: 50px;
+    height: auto;
     min-height: 50px;
-    max-height: 30dvh;
+    max-height: 42dvh;
     padding: 12px;
     resize: vertical;
   }
@@ -2290,7 +2290,7 @@
   .chat-input {
     height: auto;
     min-height: 44px;
-    max-height: 26dvh;
+    max-height: 42dvh;
     padding: 9px 11px;
   }
 
