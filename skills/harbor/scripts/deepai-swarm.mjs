@@ -141,15 +141,25 @@ function acquireLock(waitMs = 30000) {
 
 function findApp() {
   const candidates = [];
-  if (process.env.DEEPAI_APP) {
-    const p = process.env.DEEPAI_APP;
-    candidates.push(p, path.join(p, 'DeepAI Code.exe'), path.join(p, 'Contents', 'MacOS', 'DeepAI Code'));
+  for (const key of ['DEEPAI_APP', 'HARBOR_DEEPAI_APP']) {
+    const p = typeof process.env[key] === 'string' ? process.env[key].trim() : '';
+    if (!p) continue;
+    candidates.push(p);
+    if (process.platform === 'win32') candidates.push(path.join(p, 'DeepAI Code.exe'));
+    else if (process.platform === 'darwin') candidates.push(path.join(p, 'Contents', 'MacOS', 'DeepAI Code'));
+    else candidates.push(path.join(p, 'deepai-code'));
   }
   if (process.platform === 'win32') {
     candidates.push(path.join(process.env.LOCALAPPDATA || '', 'Programs', 'deepai-code-desktop', 'DeepAI Code.exe'));
   } else if (process.platform === 'darwin') {
     candidates.push('/Applications/DeepAI Code.app/Contents/MacOS/DeepAI Code');
     candidates.push(path.join(HOME, 'Applications', 'DeepAI Code.app', 'Contents', 'MacOS', 'DeepAI Code'));
+  } else {
+    // Linux: Harbor installs the AppImage here. Also check common manual install paths.
+    candidates.push(path.join(HOME, '.local', 'bin', 'deepai-code'));
+    candidates.push(path.join(HOME, '.local', 'bin', 'DeepAI-Code.AppImage'));
+    candidates.push('/opt/DeepAI Code/deepai-code');
+    candidates.push('/opt/deepai-code/deepai-code');
   }
   for (const c of candidates) {
     try { if (c && fs.existsSync(c) && fs.statSync(c).isFile()) return c; } catch {}
@@ -157,14 +167,75 @@ function findApp() {
   return null;
 }
 
+function binMjsPath(resources) {
+  return path.join(resources, 'server.asar', 'apps', 'server', 'dist', 'bin.mjs');
+}
+
+function hasCliResources(resources) {
+  try {
+    return Boolean(resources) && fs.existsSync(binMjsPath(resources)) && fs.statSync(binMjsPath(resources)).isFile();
+  } catch { return false; }
+}
+
+// On Linux the desktop app usually runs from an AppImage. Its files live in a
+// temporary mount folder, not next to the AppImage file. Find the mounted app
+// through a running DeepAI Code process (/proc/<pid>).
+function linuxRunningApp() {
+  if (process.platform !== 'linux') return null;
+  let entries = [];
+  try { entries = fs.readdirSync('/proc'); } catch { return null; }
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const exe = fs.realpathSync('/proc/' + entry + '/exe');
+      const resources = path.join(path.dirname(exe), 'resources');
+      if (!hasCliResources(resources)) continue;
+      let environ = '';
+      try { environ = fs.readFileSync('/proc/' + entry + '/environ', 'utf8'); } catch {}
+      let cmdline = '';
+      try { cmdline = fs.readFileSync('/proc/' + entry + '/cmdline', 'utf8'); } catch {}
+      const ident = (exe + '\n' + environ + '\n' + cmdline).toLowerCase();
+      if (!ident.includes('deepai')) continue;
+      return { electron: exe, resources };
+    } catch { /* process ended or is not readable */ }
+  }
+  return null;
+}
+
 function runDeepaiCli(args) {
   const appExe = findApp();
-  if (!appExe) throw new Error('DeepAI Code desktop app was not found. Open the app or set DEEPAI_APP.');
-  const resources = process.platform === 'darwin'
-    ? path.join(path.dirname(appExe), '..', 'Resources')
-    : path.join(path.dirname(appExe), 'resources');
-  const binMjs = path.join(resources, 'server.asar', 'apps', 'server', 'dist', 'bin.mjs');
-  const r = spawnSync(appExe, [binMjs, ...args], {
+  let electron = appExe || '';
+  let resources = '';
+  if (appExe) {
+    resources = process.platform === 'darwin'
+      ? path.join(path.dirname(appExe), '..', 'Resources')
+      : path.join(path.dirname(appExe), 'resources');
+  }
+  if (process.platform === 'linux' && !hasCliResources(resources)) {
+    const running = linuxRunningApp();
+    if (running) {
+      electron = running.electron;
+      resources = running.resources;
+    } else {
+      electron = '';
+      resources = '';
+    }
+  }
+  if (!electron) {
+    // CLI shim created by DeepAI Code (~/.deepai-code/bin/deepai).
+    if (process.platform !== 'win32' && fs.existsSync(DEEPAI_CMD)) {
+      const shim = spawnSync(DEEPAI_CMD, args, {
+        env: { ...process.env, T3CODE_HOME: DEEPAI_HOME, T3CODE_CLI_PATH: DEEPAI_CMD },
+        encoding: 'utf8',
+        timeout: 30000,
+      });
+      if (!shim.error) return shim;
+    }
+    if (!appExe) throw new Error('DeepAI Code desktop app was not found. Open the app or set DEEPAI_APP.');
+    throw new Error('DeepAI Code app files were not found. Open DeepAI Code, then retry.');
+  }
+  const binMjs = binMjsPath(resources);
+  const r = spawnSync(electron, [binMjs, ...args], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', T3CODE_HOME: DEEPAI_HOME, T3CODE_CLI_PATH: DEEPAI_CMD },
     encoding: 'utf8',
     timeout: 30000,
