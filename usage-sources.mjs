@@ -318,6 +318,28 @@ export const USAGE_SOURCES = [
     maxDepth: 8,
   },
   {
+    id: 'cursor',
+    name: 'Cursor',
+    ccusage: false,
+    env: ['CURSOR_CONFIG_DIR', 'CURSOR_DATA_DIR'],
+    roots: (ctx) => {
+      const configured = [
+        ...envPaths(ctx.env, 'CURSOR_CONFIG_DIR', ctx.home, ctx.platform),
+        ...envPaths(ctx.env, 'CURSOR_DATA_DIR', ctx.home, ctx.platform),
+      ];
+      if (configured.length) return uniquePaths(configured);
+      return uniquePaths([
+        path.join(ctx.home, '.cursor'),
+        path.join(ctx.env.XDG_CONFIG_HOME || path.join(ctx.home, '.config'), 'cursor'),
+        path.join(ctx.env.APPDATA || path.join(ctx.home, 'AppData', 'Roaming'), 'Cursor'),
+      ]);
+    },
+    match: (name, rel) => (name === 'store.db' && rel.includes('chats/'))
+      || (name.endsWith('.jsonl') && rel.includes('agent-transcripts/'))
+      || name === 'cli-config.json',
+    maxDepth: 6,
+  },
+  {
     id: 'codebuff',
     name: 'Codebuff',
     ccusage: true,
@@ -405,7 +427,11 @@ export const USAGE_SOURCES = [
     name: 'Hermes',
     ccusage: true,
     env: ['HERMES_HOME'],
-    roots: (ctx) => sourceRoots(ctx, ['HERMES_HOME'], [path.join(ctx.home, '.hermes')]),
+    roots: (ctx) => sourceRoots(ctx, ['HERMES_HOME'], [
+      path.join(ctx.home, '.hermes'),
+      path.join(ctx.env.LOCALAPPDATA || path.join(ctx.home, 'AppData', 'Local'), 'hermes'),
+      path.join(ctx.env.APPDATA || path.join(ctx.home, 'AppData', 'Roaming'), 'hermes'),
+    ]),
     match: (name) => name === 'state.db',
     maxDepth: 3,
   },

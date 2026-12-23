@@ -13,6 +13,16 @@ import { getCatalog } from './catalog.mjs';
 import { createChatFolder, removeEmptyChatFolder } from './chat-folders.mjs';
 import { getCustomProvider, getCustomProviderModels } from './connections.mjs';
 import {
+  localCliChatSummaries,
+  localCliConversation,
+  createLocalCliChat,
+  sendLocalCliMessage,
+  configureLocalCliChatModel,
+  interruptLocalCliChat,
+  isLocalCliAgentProvider,
+  setLocalCliNotifier,
+} from './local-cli-agents.mjs';
+import {
   deepaiAuthPath,
   deepaiDbPath,
   deepaiHelperPath,
@@ -54,6 +64,13 @@ const MAX_CHAT_FOLDERS = 500;
 const ATTACHMENTS_DIR = path.join(DATA_DIR, 'uploads');
 const MAX_ATTACHMENTS_PER_MESSAGE = 8;
 export const MAX_ATTACHMENT_BYTES = 12 * 1024 * 1024;
+const CONNECTION_STORE_PATH = path.join(DATA_DIR, 'connections.json');
+const CONVERSATION_RUNNING_CACHE_MS = 600;
+const CONVERSATION_IDLE_CACHE_MS = 5 * 60 * 1000;
+const conversationResponseCache = new Map();
+const freebuffLogCache = new Map();
+const deepAiThreadStateCache = new Map();
+const DEEP_AI_THREAD_STATE_CACHE_MAX = 160;
 
 function sanitizeAttachmentName(value) {
   const leaf = String(value == null ? '' : value).replace(/[\u0000-\u001f\u007f]/g, ' ').split(/[\\/]/).pop() || 'file';
@@ -273,6 +290,37 @@ function readJson(file, fallback = null) {
   } catch {
     return fallback;
   }
+}
+
+function fileStamp(file) {
+  try {
+    const info = fs.statSync(file);
+    return `${info.size}:${info.mtimeMs}`;
+  } catch {
+    return 'none';
+  }
+}
+
+function sqliteStamp(file) {
+  // The -shm file is rewritten by read-only opens, so only track database/WAL changes.
+  return `${fileStamp(file)}|${fileStamp(`${file}-wal`)}`;
+}
+
+function trimActivityPayload(items, { keepDiffs = false } = {}) {
+  return items.map((item, index) => {
+    if (!item || typeof item !== 'object') return item;
+    const hasDiffs = !keepDiffs && (item.oldStr || item.newStr);
+    const duplicateOutput = index > 0 && Boolean(item.output);
+    if (!hasDiffs && !duplicateOutput) return item;
+    const copy = { ...item };
+    // Older activity rows duplicate text already present in message tools/changes.
+    if (duplicateOutput) copy.output = '';
+    if (hasDiffs) {
+      copy.oldStr = '';
+      copy.newStr = '';
+    }
+    return copy;
+  });
 }
 
 function readText(file, max = 4096) {
@@ -577,12 +625,30 @@ function deepAiStatus(state = {}) {
 
 
 
+function deepAiStatusThreadIds(db) {
+  const ids = new Set();
+  for (const table of ['messages', 'turn_items', 'runs']) {
+    try {
+      const rows = db.prepare(`SELECT DISTINCT thread_id FROM orchestration_v2_projection_${table}`).all();
+      for (const row of rows) {
+        const id = String(row.thread_id || '');
+        if (id) ids.add(id);
+      }
+    } catch {   }
+  }
+  return Array.from(ids);
+}
+
 function deepAiStatusInputs(db, threadIds = null) {
   const out = new Map();
-  const ids = Array.isArray(threadIds) ? threadIds.map((id) => String(id)).filter(Boolean) : null;
-  if (ids && !ids.length) return out;
-  const filter = ids ? ` AND thread_id IN (${ids.map(() => '?').join(', ')})` : '';
-  const params = ids || [];
+  const requested = Array.isArray(threadIds)
+    ? Array.from(new Set(threadIds.map((id) => String(id)).filter(Boolean)))
+    : null;
+  if (requested && !requested.length) return out;
+  // Per-thread LIMIT queries use the (thread_id, ordinal/created_at) indexes,
+  // avoiding full-table window scans over large projection tables.
+  const ids = requested || deepAiStatusThreadIds(db);
+  if (!ids.length) return out;
   const ensure = (threadId) => {
     let state = out.get(threadId);
     if (!state) {
@@ -591,74 +657,64 @@ function deepAiStatusInputs(db, threadIds = null) {
     }
     return state;
   };
+  const statements = {};
   try {
-    const rows = db.prepare(`
-      SELECT thread_id, message_id, role, payload_json, created_at, updated_at, streaming
-      FROM (
-        SELECT thread_id, message_id, role, payload_json, created_at, updated_at, streaming,
-               ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY created_at DESC) AS rn
-        FROM orchestration_v2_projection_messages
-        WHERE 1 = 1${filter}
-      ) WHERE rn = 1
-    `).all(...params);
-    for (const row of rows) ensure(String(row.thread_id)).latestMessage = parseDeepAiMessage(row);
+    statements.latestMessage = db.prepare(`
+      SELECT message_id, role, payload_json, created_at, updated_at, streaming
+      FROM orchestration_v2_projection_messages
+      WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1
+    `);
+    statements.latestAssistant = db.prepare(`
+      SELECT message_id, role, payload_json, created_at, updated_at, streaming
+      FROM orchestration_v2_projection_messages
+      WHERE thread_id = ? AND role = 'assistant' ORDER BY created_at DESC LIMIT 1
+    `);
+    statements.latestItem = db.prepare(`
+      SELECT turn_item_id, type, status, updated_at, payload_json
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1
+    `);
+    statements.latestError = db.prepare(`
+      SELECT turn_item_id, type, status, updated_at, payload_json
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ? AND type = 'error' AND status = 'failed' ORDER BY ordinal DESC LIMIT 1
+    `);
+    statements.latestRun = db.prepare(`
+      SELECT run_id, ordinal, status, requested_at, completed_at, payload_json
+      FROM orchestration_v2_projection_runs
+      WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1
+    `);
   } catch {   }
-  try {
-    const rows = db.prepare(`
-      SELECT thread_id, message_id, role, payload_json, created_at, updated_at, streaming
-      FROM (
-        SELECT thread_id, message_id, role, payload_json, created_at, updated_at, streaming,
-               ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY created_at DESC) AS rn
-        FROM orchestration_v2_projection_messages
-        WHERE role = 'assistant'${filter}
-      ) WHERE rn = 1
-    `).all(...params);
-    for (const row of rows) ensure(String(row.thread_id)).latestAssistant = parseDeepAiMessage(row);
-  } catch {   }
-  try {
-    const rows = db.prepare(`
-      SELECT thread_id, turn_item_id, type, status, updated_at, payload_json
-      FROM (
-        SELECT thread_id, turn_item_id, type, status, updated_at, payload_json,
-               ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY ordinal DESC) AS rn
-        FROM orchestration_v2_projection_turn_items
-        WHERE 1 = 1${filter}
-      ) WHERE rn = 1
-    `).all(...params);
-    for (const row of rows) ensure(String(row.thread_id)).latestItem = parseDeepAiItem(row);
-  } catch {   }
-  try {
-    const rows = db.prepare(`
-      SELECT thread_id, turn_item_id, type, status, updated_at, payload_json
-      FROM (
-        SELECT thread_id, turn_item_id, type, status, updated_at, payload_json,
-               ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY ordinal DESC) AS rn
-        FROM orchestration_v2_projection_turn_items
-        WHERE type = 'error' AND status = 'failed'${filter}
-      ) WHERE rn = 1
-    `).all(...params);
-    for (const row of rows) ensure(String(row.thread_id)).latestError = parseDeepAiError(row);
-  } catch {   }
-  try {
-    const rows = db.prepare(`
-      SELECT thread_id, run_id, ordinal, status, requested_at, completed_at, payload_json
-      FROM (
-        SELECT thread_id, run_id, ordinal, status, requested_at, completed_at, payload_json,
-               ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY ordinal DESC) AS rn
-        FROM orchestration_v2_projection_runs
-        WHERE 1 = 1${filter}
-      ) WHERE rn = 1
-    `).all(...params);
-    for (const row of rows) {
-      const payload = parsePayload(row.payload_json);
-      ensure(String(row.thread_id)).latestRun = {
-        id: text(row.run_id, 240) || text(payload.runId, 240),
-        status: text(row.status || payload.status, 40).toLowerCase(),
-        requestedAt: iso(row.requested_at || payload.requestedAt || payload.startedAt),
-        completedAt: iso(row.completed_at || payload.completedAt),
-      };
-    }
-  } catch {   }
+  for (const threadId of ids) {
+    try {
+      const row = statements.latestMessage && statements.latestMessage.get(threadId);
+      if (row) ensure(threadId).latestMessage = parseDeepAiMessage(row);
+    } catch {   }
+    try {
+      const row = statements.latestAssistant && statements.latestAssistant.get(threadId);
+      if (row) ensure(threadId).latestAssistant = parseDeepAiMessage(row);
+    } catch {   }
+    try {
+      const row = statements.latestItem && statements.latestItem.get(threadId);
+      if (row) ensure(threadId).latestItem = parseDeepAiItem(row);
+    } catch {   }
+    try {
+      const row = statements.latestError && statements.latestError.get(threadId);
+      if (row) ensure(threadId).latestError = parseDeepAiError(row);
+    } catch {   }
+    try {
+      const row = statements.latestRun && statements.latestRun.get(threadId);
+      if (row) {
+        const payload = parsePayload(row.payload_json);
+        ensure(threadId).latestRun = {
+          id: text(row.run_id, 240) || text(payload.runId, 240),
+          status: text(row.status || payload.status, 40).toLowerCase(),
+          requestedAt: iso(row.requested_at || payload.requestedAt || payload.startedAt),
+          completedAt: iso(row.completed_at || payload.completedAt),
+        };
+      }
+    } catch {   }
+  }
   return out;
 }
 
@@ -917,10 +973,128 @@ function deepAiActivity(db, threadId, limit = MAX_ACTIVITY) {
       WHERE thread_id = ?
       ORDER BY ordinal DESC LIMIT ?
     `).all(threadId, limit);
-    return rows.map(parseDeepAiItem).filter((item) => item.type !== 'reasoning');
+    return trimActivityPayload(rows.map(parseDeepAiItem).filter((item) => item.type !== 'reasoning'));
   } catch {
     return [];
   }
+}
+
+function deepAiSummaryActivityItem(db, threadId) {
+  try {
+    const row = db.prepare(`
+      SELECT turn_item_id, type, status, updated_at, payload_json
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ? AND type != 'reasoning'
+      ORDER BY ordinal DESC LIMIT 1
+    `).get(threadId);
+    return row ? parseDeepAiItem(row) : null;
+  } catch {
+    return null;
+  }
+}
+
+function deepAiTopLiveActivity(db, threadId) {
+  try {
+    const rows = db.prepare(`
+      SELECT turn_item_id, type, status, updated_at, payload_json
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ?
+      ORDER BY ordinal DESC LIMIT 6
+    `).all(threadId);
+    for (const row of rows) {
+      const item = parseDeepAiItem(row);
+      if (item.type !== 'reasoning') return trimActivityPayload([item])[0];
+    }
+  } catch {   }
+  return null;
+}
+
+function deepAiChangedFileLists(db, threadId) {
+  const result = { live: [], summary: [] };
+  try {
+    const rows = db.prepare(`
+      SELECT json_extract(payload_json, '$.fileName') AS file, MAX(updated_at) AS at
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ? AND type = 'file_change'
+        AND json_extract(payload_json, '$.fileName') IS NOT NULL
+      GROUP BY file ORDER BY at DESC
+    `).all(threadId);
+    result.live = rows.slice(0, MAX_CHANGED_FILES).map((row) => relativePath(row.file)).filter(Boolean);
+    const summary = [];
+    for (const row of rows) {
+      const name = relativePath(row.file);
+      if (name && summary.length < MAX_CHANGED_FILES && !summary.includes(name)) summary.push(name);
+    }
+    result.summary = summary;
+  } catch {   }
+  return result;
+}
+
+function deepAiThreadStates(db, threads) {
+  const states = new Map();
+  let metaStatement = null;
+  try {
+    metaStatement = db.prepare(`
+      SELECT
+        (SELECT message_id || '|' || role || '|' || updated_at || '|' || created_at || '|' || streaming
+           FROM orchestration_v2_projection_messages
+          WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1) AS msg,
+        (SELECT message_id || '|' || updated_at || '|' || created_at || '|' || streaming
+           FROM orchestration_v2_projection_messages
+          WHERE thread_id = ? AND role = 'assistant' ORDER BY created_at DESC LIMIT 1) AS asst,
+        (SELECT turn_item_id || '|' || type || '|' || status || '|' || updated_at
+           FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1) AS item,
+        (SELECT run_id || '|' || status || '|' || requested_at || '|' || COALESCE(completed_at, '')
+           FROM orchestration_v2_projection_runs
+          WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1) AS run,
+        (SELECT turn_item_id || '|' || type || '|' || status || '|' || updated_at
+           FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ? AND type != 'reasoning' ORDER BY ordinal DESC LIMIT 1) AS activity
+    `);
+  } catch { metaStatement = null; }
+  for (const row of threads) {
+    const threadId = String(row.thread_id);
+    let meta = null;
+    try { meta = metaStatement ? metaStatement.get(threadId, threadId, threadId, threadId, threadId) : null; } catch { meta = null; }
+    // Metadata-only fingerprint: skip reparsing unchanged idle threads when
+    // another thread writes to the shared projection database.
+    const metaKey = [
+      row.title || '', row.updated_at || '', row.created_at || '', row.archived_at || '',
+      row.model || '', row.effort || '',
+      meta ? meta.msg || '' : 'none',
+      meta ? meta.asst || '' : 'none',
+      meta ? meta.item || '' : 'none',
+      meta ? meta.activity || '' : 'none',
+      meta ? meta.run || '' : 'none',
+    ].join('\u0001');
+    const cached = deepAiThreadStateCache.get(threadId);
+    if (cached && cached.metaKey === metaKey) {
+      deepAiThreadStateCache.delete(threadId);
+      deepAiThreadStateCache.set(threadId, cached);
+      states.set(threadId, cached.value);
+      continue;
+    }
+    const statusInput = deepAiStatusInputs(db, [threadId]).get(threadId) || null;
+    const changedFiles = deepAiChangedFileLists(db, threadId);
+    const value = {
+      statusInput,
+      liveLatest: deepAiLatestAssistant(db, threadId),
+      summaryActivity: deepAiSummaryActivityItem(db, threadId),
+      liveActivity: deepAiTopLiveActivity(db, threadId),
+      liveChangedFiles: changedFiles.live,
+      summaryChangedFiles: changedFiles.summary,
+    };
+    deepAiThreadStateCache.delete(threadId);
+    deepAiThreadStateCache.set(threadId, { metaKey, value });
+    states.set(threadId, value);
+    while (deepAiThreadStateCache.size > DEEP_AI_THREAD_STATE_CACHE_MAX) {
+      const oldest = deepAiThreadStateCache.keys().next().value;
+      if (oldest === threadId) break;
+      deepAiThreadStateCache.delete(oldest);
+    }
+  }
+  return states;
 }
 
 function parsePayload(value) {
@@ -1054,19 +1228,8 @@ async function deepAiSummaries() {
       WHERE deleted_at IS NULL
       ORDER BY updated_at DESC LIMIT ${MAX_CONVERSATIONS}
     `).all();
-    const latest = new Map();
-    try {
-      const latestRows = db.prepare(`
-        SELECT thread_id, message_id, role, payload_json, created_at, updated_at, streaming
-        FROM (
-          SELECT thread_id, message_id, role, payload_json, created_at, updated_at, streaming,
-                 ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY created_at DESC) AS rn
-          FROM orchestration_v2_projection_messages
-          WHERE role = 'assistant'
-        ) WHERE rn = 1
-      `).all();
-      for (const row of latestRows) latest.set(row.thread_id, parseDeepAiMessage(row));
-    } catch {   }
+    const threadIds = threads.map((row) => String(row.thread_id));
+    const states = deepAiThreadStates(db, threads);
     const counts = new Map();
     try {
       const countRows = db.prepare(`
@@ -1074,35 +1237,24 @@ async function deepAiSummaries() {
       `).all();
       for (const row of countRows) counts.set(row.thread_id, Number(row.c) || 0);
     } catch {   }
+    const latest = new Map();
     const activity = new Map();
-    try {
-      const activityRows = db.prepare(`
-        SELECT thread_id, turn_item_id, type, status, updated_at, payload_json
-        FROM (
-          SELECT thread_id, turn_item_id, type, status, updated_at, payload_json,
-                 ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY ordinal DESC) AS rn
-          FROM orchestration_v2_projection_turn_items
-          WHERE type != 'reasoning'
-        ) WHERE rn = 1
-      `).all();
-      for (const row of activityRows) activity.set(row.thread_id, parseDeepAiItem(row));
-    } catch {   }
     const files = new Map();
-    try {
-      const fileRows = db.prepare(`
-        SELECT thread_id, json_extract(payload_json, '$.fileName') AS file, MAX(updated_at) AS at
-        FROM orchestration_v2_projection_turn_items
-        WHERE type = 'file_change' AND json_extract(payload_json, '$.fileName') IS NOT NULL
-        GROUP BY thread_id, file ORDER BY at DESC
-      `).all();
-      for (const row of fileRows) {
-        const list = files.get(row.thread_id) || [];
-        const name = relativePath(row.file);
-        if (name && list.length < MAX_CHANGED_FILES && !list.includes(name)) list.push(name);
-        files.set(row.thread_id, list);
+    const statusInputs = new Map();
+    for (const threadId of threadIds) {
+      const state = states.get(threadId) || {};
+      const statusInput = state.statusInput || null;
+      if (statusInput) {
+        statusInputs.set(threadId, statusInput);
+        if (statusInput.latestAssistant) latest.set(threadId, statusInput.latestAssistant);
       }
-    } catch {   }
-    const statusInputs = deepAiStatusInputs(db);
+      if (state.summaryActivity) activity.set(threadId, state.summaryActivity);
+      files.set(threadId, state.summaryChangedFiles || []);
+    }
+    const extraIds = [...registry.keys()].filter((id) => !states.has(id));
+    if (extraIds.length) {
+      for (const [id, state] of deepAiStatusInputs(db, extraIds)) statusInputs.set(id, state);
+    }
     return { threads, latest, counts, activity, files, statusInputs };
   });
 
@@ -1413,6 +1565,7 @@ async function deepAiConversation(id) {
 
 async function deepAiLiveSnapshots(includeCompleted) {
   const registry = deepAiRegistry();
+  const overrides = readChatOverrides();
   const nowMs = Date.now();
   const rows = await withDeepAiDb((db) => {
     const threads = db.prepare(`
@@ -1422,22 +1575,18 @@ async function deepAiLiveSnapshots(includeCompleted) {
       FROM orchestration_v2_projection_threads
       WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT ${MAX_CONVERSATIONS}
     `).all();
-    const statusInputs = deepAiStatusInputs(db, threads.map((row) => String(row.thread_id)));
-    const out = [];
-    for (const row of threads) {
-      const threadId = String(row.thread_id);
-      const latest = deepAiLatestAssistant(db, threadId);
-      const activityItems = deepAiActivity(db, threadId, 6);
-      const changedFiles = deepAiChangedFiles(db, threadId);
-      out.push({ row, latest, activityItems, changedFiles, statusInput: statusInputs.get(threadId) || {} });
-    }
-    return out;
+    const states = deepAiThreadStates(db, threads);
+    return threads.map((row) => ({ row, state: states.get(String(row.thread_id)) || {} }));
   });
   if (!rows) return [];
-  const snapshots = rows.map(({ row, latest, activityItems, changedFiles, statusInput }) => {
+  const snapshots = rows.map(({ row, state }) => {
     const threadId = String(row.thread_id);
-    const titleOverride = getChatOverride('deepai', threadId) || {};
+    const titleOverride = overrides[chatOverrideKey('deepai', threadId)] || {};
     const model = deepAiModel(titleOverride.model || row.model);
+    const statusInput = state.statusInput || {};
+    const latest = state.liveLatest || null;
+    const activity = state.liveActivity || null;
+    const changedFiles = state.liveChangedFiles || [];
     const status = deepAiStatus({
       threadId,
       threadRow: row,
@@ -1464,7 +1613,7 @@ async function deepAiLiveSnapshots(includeCompleted) {
       updatedAt: iso((latest && (latest.updatedAt || latest.createdAt)) || row.updated_at || row.created_at),
       lastMessage: latest && latest.text ? collapse(latest.text, 360) : '',
       lastMessageAt: latest ? (latest.updatedAt || latest.createdAt) : null,
-      activity: activityItems[0] || null,
+      activity,
       changedFiles,
     };
   });
@@ -1829,6 +1978,7 @@ function parseFreebuffChat(dir, project, chatId) {
     id: chatId,
     project,
     dir,
+    cwd: text(runState && runState.sessionState && runState.sessionState.fileContext && runState.sessionState.fileContext.cwd, 500) || '',
     title,
     hasTitle,
     firstPrompt: firstPrompt || firstLine,
@@ -1836,7 +1986,7 @@ function parseFreebuffChat(dir, project, chatId) {
     createdAt: Number.isFinite(createdMs) ? new Date(createdMs).toISOString() : (newest ? new Date(newest).toISOString() : null),
     updatedAt: updatedMs ? new Date(updatedMs).toISOString() : null,
     messages,
-    activityItems: activityItems.slice(-MAX_ACTIVITY).reverse(),
+    activityItems: trimActivityPayload(activityItems.slice(-MAX_ACTIVITY).reverse()),
     changedFiles: Array.from(changedFiles).slice(0, MAX_CHANGED_FILES),
     lastMessage: lastVisible ? collapse(lastVisible, 360) : (lastThinking ? collapse(lastThinking, 360) : ''),
     lastMessageAt: lastVisible ? lastVisibleAt : lastThinkingAt,
@@ -1977,6 +2127,7 @@ function freebuffChatSummary(chat, match, settings, override = null) {
     messageCount: chat.messages.length,
     activity: chat.activityItems[0] || null,
     changedFiles: chat.changedFiles,
+    cwd: text(override && override.cwd, 500) || text(chat.cwd, 500) || null,
     link: 'freebuff://open',
     chatUrl: 'freebuff://open',
     source: 'Freebuff CLI local chat',
@@ -2100,25 +2251,40 @@ function freebuffSessionInfo(chat) {
       }
     }
   }
-  const compaction = [];
-  try {
+  let compaction = [];
+  if (chat && chat.dir) {
     const logPath = path.join(chat.dir, 'log.jsonl');
-    const stat = fs.statSync(logPath);
-    if (stat.isFile() && stat.size <= 2 * 1024 * 1024) {
-      const lines = fs.readFileSync(logPath, 'utf8').split(/\r?\n/);
-      for (const line of lines) {
-        if (!/compaction_summary|Conversation summary completed/i.test(line)) continue;
-        let entry = null;
-        try { entry = JSON.parse(line); } catch { entry = null; }
-        const timestamp = entry && (entry.timestamp || entry.time || entry.at);
-        compaction.push({
-          strategy: 'compaction_summary',
-          status: 'completed',
-          at: iso(timestamp || null),
-        });
+    const stamp = fileStamp(logPath);
+    const cachedLog = freebuffLogCache.get(logPath);
+    if (cachedLog && cachedLog.stamp === stamp) {
+      compaction = cachedLog.value;
+    } else {
+      try {
+        const stat = fs.statSync(logPath);
+        if (stat.isFile() && stat.size <= 2 * 1024 * 1024) {
+          const lines = fs.readFileSync(logPath, 'utf8').split(/\r?\n/);
+          for (const line of lines) {
+            if (!/compaction_summary|Conversation summary completed/i.test(line)) continue;
+            let entry = null;
+            try { entry = JSON.parse(line); } catch { entry = null; }
+            const timestamp = entry && (entry.timestamp || entry.time || entry.at);
+            compaction.push({
+              strategy: 'compaction_summary',
+              status: 'completed',
+              at: iso(timestamp || null),
+            });
+          }
+        }
+      } catch {   }
+      freebuffLogCache.delete(logPath);
+      freebuffLogCache.set(logPath, { stamp, value: compaction });
+      while (freebuffLogCache.size > 400) {
+        const oldest = freebuffLogCache.keys().next().value;
+        if (oldest === logPath) break;
+        freebuffLogCache.delete(oldest);
       }
     }
-  } catch {   }
+  }
   const skillCount = Array.from(skills.values()).reduce((sum, item) => sum + item.count, 0);
   return {
     tokens: null,
@@ -2284,6 +2450,40 @@ function freebuffConversation(id) {
   const history = cleanFreebuffModelHistory(override);
   const messages = chat.messages.map((message) => ({ ...message }));
 
+  const pendingAtMs = override && override.pending === true ? Date.parse(override.pendingAt || override.updatedAt || '') || 0 : 0;
+  const pendingRaw = override && override.pending === true && typeof override.pendingMessage === 'string' ? override.pendingMessage.trim() : '';
+  if (pendingRaw) {
+    const needle = collapse(pendingRaw, 12000);
+    const alreadySaved = messages.some((message) => {
+      if (message.role !== 'user') return false;
+      const body = collapse(message.text, 12000);
+      return body === needle || (needle.length >= 20 && (body.includes(needle) || needle.includes(body)));
+    });
+    if (alreadySaved) {
+      try {
+        const next = { ...override };
+        delete next.pending;
+        delete next.pendingAt;
+        delete next.pendingMessage;
+        setChatOverride('freebuff', chat.id, next);
+      } catch {   }
+    } else if (pendingAtMs && Date.now() - pendingAtMs <= FREEBUFF_PENDING_LIST_MS) {
+      messages.push({
+        id: `pending-user-${chat.id}-${pendingAtMs}`,
+        role: 'user',
+        text: longText(pendingRaw, 12000),
+        createdAt: new Date(pendingAtMs).toISOString(),
+        streaming: false,
+      });
+      if (Date.now() - pendingAtMs <= FREEBUFF_PENDING_RUNNING_MS) {
+        summary.running = true;
+        summary.status = 'running';
+        summary.error = null;
+        summary.lastMessage = collapse(pendingRaw, 360);
+        summary.messageCount = messages.length;
+      }
+    }
+  }
 
   if (messages.length && summary.running && override) {
     summary.model = override.model || summary.model;
@@ -2310,7 +2510,7 @@ function freebuffConversation(id) {
     messages,
     activityItems: chat.activityItems,
     sessionInfo: freebuffSessionInfo(chat),
-    cwd: text(override && override.cwd, 500) || PROJECT_CWD,
+    cwd: text(override && override.cwd, 500) || text(chat.cwd, 500) || PROJECT_CWD,
   };
 }
 
@@ -2378,6 +2578,7 @@ function writeDataJson(file, value) {
   const tmp = `${file}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2));
   fs.renameSync(tmp, file);
+  conversationResponseCache.clear();
 }
 
 function chatOverrideKey(provider, id) {
@@ -3200,7 +3401,7 @@ function opencodeConversationData(db, id, active = false) {
     row,
     error,
     messages,
-    activityItems: activityItems.slice(-MAX_ACTIVITY).reverse(),
+    activityItems: trimActivityPayload(activityItems.slice(-MAX_ACTIVITY).reverse()),
     changedFiles: Array.from(changedFiles).slice(0, MAX_CHANGED_FILES),
     sessionInfo: {
       ...opencodeEmptySessionInfo(messages),
@@ -3410,6 +3611,8 @@ function notifyConversationChange() {
   } catch {   }
 }
 
+setLocalCliNotifier(notifyConversationChange);
+
 function deepAiMcpBase() {
   const runtime = readJson(deepaiRuntimePath(), null);
   if (!runtime || typeof runtime !== 'object') return '';
@@ -3534,7 +3737,8 @@ export async function listConversations() {
     customChatSummaries().catch(() => []),
   ]);
   const opencode = opencodeSummaries();
-  const conversations = deepai.concat(freebuff, opencode, custom).sort((a, b) => (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0));
+  const local = localCliChatSummaries();
+  const conversations = deepai.concat(freebuff, opencode, custom, local).sort((a, b) => (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0));
   return {
     generatedAt: new Date().toISOString(),
     conversations,
@@ -3544,6 +3748,7 @@ export async function listConversations() {
       freebuff: freebuff.length,
       opencode: opencode.length,
       custom: custom.length,
+      local: local.length,
       running: conversations.filter((item) => RUNNING.has(item.status)).length,
     },
   };
@@ -3553,10 +3758,10 @@ export async function renameConversation(provider, id, titleValue) {
   const key = text(provider, 40).toLowerCase();
   const threadId = text(id, 240);
   const title = text(titleValue, 120);
-  const builtin = ['deepai', 'freebuff', 'opencode'].includes(key);
+  const builtin = ['deepai', 'freebuff', 'opencode'].includes(key) || isLocalCliAgentProvider(key);
   const custom = builtin ? null : (key.indexOf('custom-') === 0 ? await getCustomProvider(key).catch(() => null) : null);
   if (!builtin && !custom) {
-    throw new Error('Only DeepAI, Freebuff, OpenCode and custom provider chats can be renamed.');
+    throw new Error('Only built-in and custom provider chats can be renamed.');
   }
   if (!threadId) throw new Error('A conversation id is required.');
   if (!title) throw new Error('Write a title first.');
@@ -3567,15 +3772,53 @@ export async function renameConversation(provider, id, titleValue) {
   return { ok: true, provider: key, threadId, title };
 }
 
+function conversationInputStamp(provider) {
+  const overrides = fileStamp(CHAT_OVERRIDES_PATH);
+  if (provider === 'deepai') return `deepai|${sqliteStamp(DEEPAI_DB)}|${fileStamp(deepaiThreadsPath())}|${overrides}`;
+  if (provider === 'opencode') return `opencode|${sqliteStamp(OPENCODE_DB)}|${fileStamp(OPENCODE_RUNS_PATH)}|${overrides}`;
+  if (provider.indexOf('custom-') === 0) {
+    return `custom|${fileStamp(CUSTOM_CHATS_PATH)}|${fileStamp(CONNECTION_STORE_PATH)}|${overrides}`;
+  }
+  return '';
+}
+
 export async function getConversation(provider, id) {
   const key = text(provider).toLowerCase();
   const threadId = text(id, 240);
   if (!threadId) return null;
-  if (key === 'deepai') return deepAiConversation(threadId);
-  if (key === 'freebuff') return freebuffConversation(threadId);
-  if (key === 'opencode') return opencodeConversation(threadId);
-  if (key.indexOf('custom-') === 0) return customConversation(key, threadId);
-  return null;
+  if (key !== 'deepai' && key !== 'freebuff' && key !== 'opencode' && key.indexOf('custom-') !== 0 && !isLocalCliAgentProvider(key)) return null;
+  const cacheKey = `${key}:${threadId}`;
+  const stamp = conversationInputStamp(key);
+  const cached = conversationResponseCache.get(cacheKey);
+  if (cached && stamp && cached.stamp === stamp) {
+    const age = Date.now() - cached.at;
+    const ttl = cached.value && cached.value.running === true ? CONVERSATION_RUNNING_CACHE_MS : CONVERSATION_IDLE_CACHE_MS;
+    if (age < ttl) {
+      conversationResponseCache.delete(cacheKey);
+      conversationResponseCache.set(cacheKey, cached);
+      return cached.value;
+    }
+  }
+  let conversation = null;
+  if (key === 'deepai') conversation = await deepAiConversation(threadId);
+  else if (key === 'freebuff') conversation = freebuffConversation(threadId);
+  else if (key === 'opencode') conversation = await opencodeConversation(threadId);
+  else if (isLocalCliAgentProvider(key)) conversation = localCliConversation(key, threadId, getChatOverride(key, threadId) || {});
+  else conversation = await customConversation(key, threadId);
+  if (!conversation || typeof conversation !== 'object') {
+    conversationResponseCache.delete(cacheKey);
+    return conversation || null;
+  }
+  if (stamp) {
+    conversationResponseCache.delete(cacheKey);
+    conversationResponseCache.set(cacheKey, { stamp, at: Date.now(), value: conversation });
+    while (conversationResponseCache.size > 120) {
+      const oldest = conversationResponseCache.keys().next().value;
+      if (oldest === cacheKey) break;
+      conversationResponseCache.delete(oldest);
+    }
+  }
+  return conversation;
 }
 
 export async function getLiveSnapshot(options = {}) {
@@ -3735,14 +3978,13 @@ function runFreebuffHelper(script, payload, options = {}) {
 
 async function sendFreebuff(threadId, message) {
   const override = getChatOverride('freebuff', threadId) || {};
+  const info = freebuffSummaries().find((item) => item.id === threadId) || null;
+  const cwd = text(override.cwd, 500) || text(info && info.cwd, 500) || '';
   let model = text(override.model, 160);
   let effort = text(override.effort, 20);
-  if (!model) {
-    const info = freebuffSummaries().find((item) => item.id === threadId);
-    if (info) {
-      model = text(info.model, 160);
-      if (!effort) effort = text(info.effort, 20);
-    }
+  if (!model && info) {
+    model = text(info.model, 160);
+    if (!effort) effort = text(info.effort, 20);
   }
   const resolved = model ? resolveFreebuffModel(model) : null;
   if (model && (!resolved || !resolved.ok || !resolved.model.key)) {
@@ -3750,9 +3992,12 @@ async function sendFreebuff(threadId, message) {
   }
   const modelKey = resolved && resolved.ok ? resolved.model.key : '';
   const fixedEffort = Boolean(resolved && resolved.ok && resolved.model.fixedEffort);
+  const pendingAt = new Date().toISOString();
+  const pendingMessage = longText(message, 12000);
   const parsed = await runFreebuffHelper(FREEBUFF_SEND_SCRIPT, {
     threadId,
     text: message,
+    ...(cwd ? { cwd } : {}),
     ...(model ? { model } : {}),
     ...(modelKey ? { modelKey } : {}),
     ...(effort ? { effort } : {}),
@@ -3761,6 +4006,17 @@ async function sendFreebuff(threadId, message) {
     timeoutMs: 90000,
     timeoutMessage: 'Freebuff did not accept the message in time.',
   });
+  try {
+    const current = getChatOverride('freebuff', threadId) || override;
+    setChatOverride('freebuff', threadId, {
+      ...current,
+      ...(cwd ? { cwd } : {}),
+      pending: true,
+      pendingAt,
+      pendingMessage,
+      updatedAt: pendingAt,
+    });
+  } catch {   }
   return {
     ok: true,
     provider: 'freebuff',
@@ -3895,10 +4151,12 @@ async function interruptDeepAi(threadId) {
 export async function interruptChatMessage(provider, threadId) {
   const key = text(provider).toLowerCase();
   const id = text(threadId, 240);
-  const builtin = key === 'deepai' || key === 'freebuff' || key === 'opencode';
+  const localCli = isLocalCliAgentProvider(key);
+  const builtin = key === 'deepai' || key === 'freebuff' || key === 'opencode' || localCli;
   const custom = builtin ? null : (key.indexOf('custom-') === 0 ? await getCustomProvider(key).catch(() => null) : null);
-  if (!builtin && !custom) throw new Error('Only DeepAI, OpenCode, Freebuff and custom provider chats can be interrupted.');
+  if (!builtin && !custom) throw new Error('Only built-in and custom provider chats can be interrupted.');
   if (!id) throw new Error('A conversation id is required.');
+  if (localCli) return interruptLocalCliChat(key, id);
   if (custom) return interruptCustomChat(custom, id);
   if (key === 'deepai') return interruptDeepAi(id);
   if (key === 'opencode') {
@@ -3911,9 +4169,10 @@ export async function interruptChatMessage(provider, threadId) {
 export async function sendChatMessage(provider, threadId, message, attachments) {
   const key = text(provider).toLowerCase();
   const id = text(threadId, 240);
-  const builtin = key === 'deepai' || key === 'freebuff' || key === 'opencode';
+  const localCli = isLocalCliAgentProvider(key);
+  const builtin = key === 'deepai' || key === 'freebuff' || key === 'opencode' || localCli;
   const custom = builtin ? null : (key.indexOf('custom-') === 0 ? await getCustomProvider(key).catch(() => null) : null);
-  if (!builtin && !custom) throw new Error('Only DeepAI, OpenCode, Freebuff and custom provider chats can receive messages.');
+  if (!builtin && !custom) throw new Error('Only built-in and custom provider chats can receive messages.');
   if (!id) throw new Error('A conversation id is required.');
   const files = resolveChatAttachments(attachments);
   const rawBody = typeof message === 'string' ? message.trim() : '';
@@ -3922,6 +4181,7 @@ export async function sendChatMessage(provider, threadId, message, attachments) 
   if (body.length > MAX_CHAT_MESSAGE_CHARS) throw new Error(`Message is too long (${MAX_CHAT_MESSAGE_CHARS} characters max).`);
   if (custom) return sendCustomChat(custom, id, body, files);
   const prompt = withAttachmentNote(body, files);
+  if (localCli) return sendLocalCliMessage(key, id, prompt, files);
   if (key === 'deepai') {
     return sendDeepAi(id, prompt);
   }
@@ -3937,6 +4197,12 @@ export async function configureChatModel(provider, threadId, model, effort) {
   if (!id) throw new Error('A conversation id is required.');
   const modelCheck = key.indexOf('custom-') === 0 ? SAFE_CUSTOM_MODEL_ID : SAFE_MODEL_ID;
   if (!modelValue || !modelCheck.test(modelValue)) throw new Error('Choose a valid model.');
+  if (isLocalCliAgentProvider(key)) {
+    const result = configureLocalCliChatModel(key, id, modelValue, effortValue);
+    const prior = getChatOverride(key, id) || {};
+    setChatOverride(key, id, { ...prior, model: result.model, modelName: result.modelName, effort: result.effort });
+    return result;
+  }
   if (key.indexOf('custom-') === 0) {
     const custom = await getCustomProvider(key).catch(() => null);
     if (!custom) throw new Error('Provider not found.');
@@ -4192,6 +4458,12 @@ export async function createChat(input) {
       modelVerification: started.modelVerification,
       message: 'Chat started.',
     };
+  }
+  if (isLocalCliAgentProvider(provider)) {
+    const created = createLocalCliChat({ provider, model: modelValue, effort: effortValue, message: prompt, title, files });
+    const prior = getChatOverride(provider, created.threadId) || {};
+    setChatOverride(provider, created.threadId, { ...prior, model: created.model, modelName: created.modelName, effort: created.effort, title });
+    return created;
   }
   if (provider.indexOf('custom-') === 0) {
     const custom = await getCustomProvider(provider).catch(() => null);

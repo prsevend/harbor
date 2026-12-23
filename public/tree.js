@@ -707,7 +707,7 @@
       agent._treeInfo = null;
       if (agent.id) byKey.set(agent.id, agent);
       var provider = agent.providerId || "";
-      [agent.threadId, agent.conversationId, agent.raw && agent.raw.registryThreadId].forEach(function (value) {
+      [agent.threadId, agent.conversationId, agent.registryThreadId, agent.raw && agent.raw.registryThreadId, agent.raw && agent.raw.threadId, agent.raw && agent.raw.conversationId].forEach(function (value) {
         var key = textValue(value);
         if (!key) return;
         byKey.set(key, agent);
@@ -884,37 +884,86 @@
     var nodeW = 300;
     var nodeH = 92;
     var headerH = 40;
-    var nodeGap = 124;
-    var childIndent = 26;
-    var maxIndentDepth = 4;
+    var blockGap = 32;
+    var childGap = 18;
+    var childOffset = 44;
+    var maxDepth = 0;
+    var orderedGroups = groups.map(function (group) {
+      var items = orderGroupAgents(group);
+      items.forEach(function (item) {
+        if (item.depth > maxDepth) maxDepth = item.depth;
+      });
+      return items;
+    });
+    var sproutW = maxDepth * (nodeW + childOffset);
     var count = Math.max(1, groups.length);
-    var worldW = Math.max(760, count * colW + (count - 1) * colGap + 80);
+    var totalW = count * colW + (count - 1) * colGap + sproutW;
+    var worldW = Math.max(760, totalW + 80);
     var rootWidth = 248;
     var rootTop = 24;
     var rootY = rootTop + 44;
     var rootBottom = rootTop + 88;
     var busY = rootBottom + 26;
     var headerY = busY + 38;
-    var firstCenter = headerY + headerH + 30 + nodeH / 2;
-    var startX = (worldW - (count * colW + (count - 1) * colGap)) / 2;
+    var firstTop = headerY + headerH + 30;
+    var firstCenter = firstTop + nodeH / 2;
+    var startX = (worldW - totalW) / 2;
     var laidOut = groups.map(function (group, groupIndex) {
-      var baseX = startX + groupIndex * (colW + colGap);
+      var baseX = startX + groupIndex * (colW + colGap + sproutW);
       var cx = baseX + colW / 2;
-      var placedByAgent = new Map();
-      var placed = orderGroupAgents(group).map(function (item, index) {
-        var depth = Math.min(item.depth, maxIndentDepth);
-        var entry = {
-          agent: item.agent,
-          x: baseX + depth * childIndent,
-          y: firstCenter + index * nodeGap,
-          width: nodeW - depth * childIndent,
-          depth: item.depth,
-          parent: item.parentAgent ? placedByAgent.get(item.parentAgent) || null : null
-        };
-        placedByAgent.set(item.agent, entry);
-        return entry;
+      var items = orderedGroups[groupIndex];
+      var childrenByAgent = new Map();
+      var tops = [];
+      items.forEach(function (item) {
+        if (item.parentAgent) {
+          if (!childrenByAgent.has(item.parentAgent)) childrenByAgent.set(item.parentAgent, []);
+          childrenByAgent.get(item.parentAgent).push(item.agent);
+        } else {
+          tops.push(item.agent);
+        }
       });
+      var placedByAgent = new Map();
+      var placed = [];
+      function place(agent, x, topY, depth, parentEntry) {
+        var entry = {
+          agent: agent,
+          x: x,
+          y: topY + nodeH / 2,
+          width: nodeW,
+          depth: depth,
+          parent: parentEntry || null
+        };
+        placedByAgent.set(agent, entry);
+        placed.push(entry);
+        var kids = childrenByAgent.get(agent) || [];
+        var childTop = topY;
+        kids.forEach(function (kid) {
+          var kidBottom = place(kid, x + nodeW + childOffset, childTop, depth + 1, entry);
+          childTop = kidBottom + childGap;
+        });
+        return Math.max(topY + nodeH, kids.length ? childTop - childGap : topY + nodeH);
+      }
+      var cursorTop = firstTop;
+      tops.forEach(function (agent) {
+        cursorTop = place(agent, baseX, cursorTop, 0, null) + blockGap;
+      });
+      if (!placed.length) {
+        placed = items.map(function (item, index) {
+          var depth = Math.min(item.depth, 4);
+          var entry = {
+            agent: item.agent,
+            x: baseX + depth * (nodeW + childOffset),
+            y: firstCenter + index * (nodeH + blockGap),
+            width: nodeW,
+            depth: item.depth,
+            parent: null
+          };
+          placedByAgent.set(item.agent, entry);
+          return entry;
+        });
+      }
       var lastY = placed.length ? placed[placed.length - 1].y : firstCenter;
+      var bottomY = placed.reduce(function (maxY, entry) { return Math.max(maxY, entry.y); }, firstCenter);
       return {
         group: group,
         cx: cx,
@@ -925,11 +974,11 @@
         firstY: firstCenter,
         lastY: lastY,
         railTop: headerY + headerH,
-        railBottom: lastY + nodeH / 2,
-        centerY: (headerY + lastY) / 2,
+        railBottom: bottomY + nodeH / 2,
+        centerY: (headerY + bottomY) / 2,
         agents: placed,
         top: headerY,
-        bottom: lastY + nodeH / 2
+        bottom: bottomY + nodeH / 2
       };
     });
     var contentBottom = laidOut.length ? laidOut[laidOut.length - 1].bottom : rootBottom + 80;
@@ -1942,14 +1991,16 @@
       });
       item.agents.forEach(function (placed, agentIndex) {
         if (placed.parent) {
-          var childRailX = Math.min(placed.parent.x + 13, placed.x - 8);
-          addPath("M " + childRailX + " " + (placed.parent.y + layout.nodeHeight / 2) + " V " + placed.y + " H " + placed.x, {
+          var parentRight = placed.parent.x + placed.parent.width;
+          var gap = placed.x - parentRight;
+          var branchX = parentRight + Math.max(12, gap / 2);
+          addPath("M " + parentRight + " " + placed.parent.y + " H " + branchX + " V " + placed.y + " H " + placed.x, {
             isNew: self.newAgentIds.has(placed.agent.id),
             live: placed.agent.running,
             agentId: placed.agent.id,
             delay: delay + 30 + agentIndex * 28
           });
-          svg.appendChild(svgEl("circle", { cx: childRailX, cy: placed.y, r: "1.6", class: "htree-junction" }));
+          svg.appendChild(svgEl("circle", { cx: branchX, cy: placed.y, r: "1.6", class: "htree-junction" }));
           return;
         }
         addPath("M " + topRailX + " " + placed.y + " H " + placed.x, {

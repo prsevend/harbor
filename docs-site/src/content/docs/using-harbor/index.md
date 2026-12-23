@@ -28,7 +28,7 @@ Provider rows show each contribution and mark estimated values.
 
 The Usage token chart has quick ranges (**1D**, **7D**, **Months**, **90D**, **Years**) and a **Custom** range with From and To dates.
 
-Custom ranges use UTC days and allow up to 731 days. Reversed dates adjust themselves, and the chart, totals, average and provider breakdown all use the selected dates.
+Token days, hours and custom ranges use the local system time zone and allow up to 731 days. Reversed dates adjust themselves, and the chart, totals, average and provider breakdown all use the selected dates.
 
 ## Where the numbers come from
 

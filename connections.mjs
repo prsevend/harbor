@@ -5,6 +5,12 @@ import { detectInstalledProviders } from './detect.mjs';
 import { USAGE_SOURCES } from './usage-sources.mjs';
 import { freebuffMcpStatus } from './mcp.mjs';
 import {
+  findLocalCliCommand,
+  isLocalCliAgentProvider,
+  localCliAgentDefinition,
+  localCliAgentInstalled,
+} from './local-cli-agents.mjs';
+import {
   deepaiHelperPath,
   envPath,
   freebuffCliPath,
@@ -28,11 +34,17 @@ function freebuffMetadataPath() {
 }
 
 const BASE_PROVIDERS = [
-  { id: 'claude', name: 'Claude', mode: 'apiKey' },
+  { id: 'claude', name: 'Claude Code', mode: 'apiKey' },
   { id: 'codex', name: 'Codex', mode: 'apiKey' },
   { id: 'opencode', name: 'OpenCode', mode: 'local' },
   { id: 'deepai', name: 'DeepAI', mode: 'local' },
   { id: 'freebuff', name: 'Freebuff', mode: 'local' },
+  { id: 'kilo', name: 'Kilo Code', mode: 'local' },
+  { id: 'antigravity', name: 'Antigravity', mode: 'local' },
+  { id: 'dsh', name: 'DeepSeek Harness', mode: 'local' },
+  { id: 'hermes', name: 'Hermes Agent', mode: 'local' },
+  { id: 'cursor', name: 'Cursor', mode: 'local' },
+  { id: 'grok', name: 'Grok Build', mode: 'local' },
 ];
 const CUSTOM_PROTOCOLS = ['openai', 'anthropic'];
 
@@ -312,14 +324,22 @@ async function buildSafeConnection(provider, config, detection) {
     message = apiKey ? '' : 'No API key needed';
   } else if (provider.id === 'claude') {
     const claudeData = Boolean(programs.claude && programs.claude.detected);
+    const cliFound = Boolean(findLocalCliCommand('claude'));
     configured = Boolean(entry.apiKey);
+    extra.chatReady = cliFound;
     if (configured) { status = 'connected'; message = 'API key saved'; }
+    else if (cliFound) { configured = true; status = 'local'; message = 'Claude Code CLI found'; }
     else if (claudeData) { configured = true; status = 'local'; message = 'Local Claude usage data found'; }
-    else { status = 'not_configured'; message = 'No Claude usage data found'; }
+    else { status = 'not_configured'; message = 'No Claude Code CLI or usage data found'; }
   } else if (provider.id === 'codex') {
+    const codexData = Boolean(programs.codex && programs.codex.detected);
+    const cliFound = Boolean(findLocalCliCommand('codex'));
     configured = Boolean(entry.apiKey);
-    status = configured ? 'connected' : 'not_configured';
-    message = configured ? 'API key saved' : 'API key not configured';
+    extra.chatReady = cliFound;
+    if (configured) { status = 'connected'; message = 'API key saved'; }
+    else if (cliFound) { configured = true; status = 'local'; message = 'Codex CLI found'; }
+    else if (codexData) { configured = true; status = 'local'; message = 'Local Codex usage data found'; }
+    else { status = 'not_configured'; message = 'No Codex CLI, usage data or API key found'; }
   } else if (provider.id === 'opencode') {
     const [localData, exeExists] = await Promise.all([
       fileExists(opencodeDbPath()),
@@ -368,6 +388,15 @@ async function buildSafeConnection(provider, config, detection) {
       status = 'not_configured';
       message = 'DeepAI local runtime not found';
     }
+  } else if (isLocalCliAgentProvider(provider.id)) {
+    const def = localCliAgentDefinition(provider.id);
+    const cliFound = Boolean(findLocalCliCommand(provider.id));
+    extra.chatReady = cliFound;
+    configured = cliFound;
+    status = cliFound ? 'local' : 'not_configured';
+    message = cliFound
+      ? `${def.name} CLI found`
+      : `${def.name} CLI was not found. Install ${def.name} or set ${def.env}.`;
   } else if (provider.id === 'freebuff') {
     const mcp = freebuffMcpStatus();
     const [exeExists, contactExists] = await Promise.all([
@@ -418,7 +447,8 @@ async function buildSafeConnection(provider, config, detection) {
 
 function providerAvailable(provider, config, detection) {
   const entry = config.connections[provider.id] || {};
-  return Boolean(detection[provider.id]?.detected || entry.apiKey || entry.baseUrl);
+  return Boolean(detection[provider.id]?.detected || entry.apiKey || entry.baseUrl
+    || (isLocalCliAgentProvider(provider.id) && localCliAgentInstalled(provider.id)));
 }
 
 export async function getConnections() {

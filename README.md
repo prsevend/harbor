@@ -418,8 +418,8 @@ and ccusage are used when present. Provider rows show each contribution and
 mark estimated values.
 
 The Usage token chart has quick ranges (1D, 7D, Months, 90D, Years) and a
-Custom range with From and To dates. Custom ranges use UTC days and allow up to
-731 days. Reversed dates adjust themselves, and the chart, totals, average and
+Custom range with From and To dates. Token days, hours and custom ranges use
+the local system time zone and allow up to 731 days. Reversed dates adjust themselves, and the chart, totals, average and
 provider breakdown all use the selected dates.
 
 The chat page uses an opaque reading surface in plain style; when the audio
@@ -501,7 +501,8 @@ open the slash command menu. `/skills` lists installed skills from
 `~/.agents/skills` (or `HARBOR_SKILLS_DIR`) and inserts `Use the <name> skill:`
 into the message. `/mcps` lists MCP servers from `~/.agents/mcp.json` and
 inserts `Use the <name> MCP server:`. `/model` and `/effort` switch the chat
-model and thinking effort. `/agents` opens the spawn dialog, `/new` starts a
+model and thinking effort. `/compact` summarizes the chat and reduces context
+use in DeepAI and Freebuff chats. `/agents` opens the spawn dialog, `/new` starts a
 new chat, and `/clear` clears the message box and attachments. Type after a
 command to filter its list, use Up and Down to move, and press Enter or Tab to
 pick an item. Escape closes the menu.

@@ -9,15 +9,17 @@
   var BAR_COUNT = 48;
   var BAR_GAP = 4;
   var FFT_SIZE = 2048;
-  var MAX_PIXEL_RATIO = 2;
+  var MAX_PIXEL_RATIO = 1;
   var AUDIBLE_THRESHOLD = 0.0018;
   var AUDIBLE_HOLD_MS = 250;
   var SILENCE_HOLD_MS = 1400;
   var LEVELS_URL = "/api/audio/levels";
-  var LEVELS_ACTIVE_INTERVAL = 32;
-  var LEVELS_IDLE_INTERVAL = 200;
+  var LEVELS_ACTIVE_INTERVAL = 66;
+  var LEVELS_IDLE_INTERVAL = 600;
   var LEVELS_TIMEOUT_MS = 4000;
   var LEVELS_GRACE_MS = 1400;
+  var SYSTEM_ACTIVE_HOLD_MS = 3000;
+  var SYSTEM_BANDS_HOLD_MS = 4000;
   var DISPLAY_ATTACK_MS = 55;
   var DISPLAY_RELEASE_MS = 240;
   var DISPLAY_DEADZONE = 0.003;
@@ -58,8 +60,10 @@
     gfxCanvas: null,
     listeners: [],
     follow: false,
+    viewport: { width: 0, height: 0, dirty: true },
+    scrollHoldUntil: 0,
     detectTimer: 0,
-    system: { available: false, active: false, bands: null, lastBands: null, loading: false, lastFetch: 0, lastGoodAt: 0, failures: 0, seq: 0 }
+    system: { available: false, active: false, bands: null, lastBands: null, loading: false, lastFetch: 0, lastGoodAt: 0, lastActiveAt: 0, failures: 0, seq: 0 }
   };
 
   function warn(message) {
@@ -245,22 +249,41 @@
     }
   }
 
+  function systemBandsHeld(time) {
+    var system = state.system;
+    return Boolean(system.lastBands && system.lastGoodAt && time - system.lastGoodAt < SYSTEM_BANDS_HOLD_MS);
+  }
+
+  function systemActiveHeld(time) {
+    var system = state.system;
+    return Boolean(system.lastActiveAt && time - system.lastActiveAt < SYSTEM_ACTIVE_HOLD_MS);
+  }
+
   function currentFrameData() {
-    var remote = state.system.available && state.system.bands ? state.system.bands : null;
     if (state.capturing && state.bandData) return state.bandData;
     if (state.capturing && state.data) return state.data;
-    if (state.ambient) return remote || state.ambientData;
-    return null;
+    if (!state.ambient) return null;
+    var system = state.system;
+    if (system.available && system.bands) return system.bands;
+    if (systemBandsHeld(now())) return system.lastBands;
+    return state.ambientData;
   }
 
   function drawFrame() {
+    if (state.scrollHoldUntil && now() < state.scrollHoldUntil) return;
     var canvas = state.canvas || (state.layer && state.layer.querySelector ? state.layer.querySelector("canvas") : null);
     var data = currentFrameData();
     if (!canvas || !data) return;
     var gfx = contextFor(canvas);
     if (!gfx) return;
-    var width = Math.max(1, Math.round(root.innerWidth || canvas.clientWidth || 1280));
-    var height = Math.max(1, Math.round(root.innerHeight || canvas.clientHeight || 720));
+    var view = state.viewport;
+    if (view.dirty || !view.width || !view.height) {
+      view.width = Math.max(1, Math.round(root.innerWidth || canvas.clientWidth || 1280));
+      view.height = Math.max(1, Math.round(root.innerHeight || canvas.clientHeight || 720));
+      view.dirty = false;
+    }
+    var width = view.width;
+    var height = view.height;
     var dpr = Math.min(Math.max(Number(root.devicePixelRatio) || 1, 1), MAX_PIXEL_RATIO);
     var pixelWidth = Math.round(width * dpr);
     var pixelHeight = Math.round(height * dpr);
@@ -417,15 +440,16 @@
       system.failures = 0;
       var wasAvailable = system.available;
       var wasActive = system.active;
+      var time = now();
       var source = payload && payload.available === true && Array.isArray(payload.bands) ? payload.bands : null;
       if (!source) {
-        if (system.available && system.lastGoodAt && now() - system.lastGoodAt < LEVELS_GRACE_MS) return;
+        if (system.available && system.lastGoodAt && time - system.lastGoodAt < LEVELS_GRACE_MS) return;
         system.available = false;
-        system.active = false;
+        system.active = systemActiveHeld(time);
         system.bands = null;
-        system.lastBands = null;
-        system.lastGoodAt = 0;
-        if (wasAvailable || wasActive) notify();
+        if (!systemBandsHeld(time)) system.lastBands = null;
+        if (!system.lastBands) system.lastGoodAt = 0;
+        if (wasAvailable || wasActive !== system.active) notify();
         return;
       }
       var next = new Uint8Array(BAR_COUNT);
@@ -434,25 +458,28 @@
         next[index] = Math.max(0, Math.min(255, value));
       }
       system.available = true;
-      system.active = payload.active === true;
+      if (payload.active === true) system.lastActiveAt = time;
+      system.active = systemActiveHeld(time);
       system.bands = next;
       system.lastBands = next;
-      system.lastGoodAt = now();
+      system.lastGoodAt = time;
       if (wasActive !== system.active || !wasAvailable) notify();
     }).catch(function (error) {
       if (seq !== system.seq) return;
       system.loading = false;
       if (!state.follow || state.capturing) return;
       system.failures += 1;
-      if (system.available && system.lastGoodAt && now() - system.lastGoodAt < LEVELS_GRACE_MS) return;
+      var failTime = now();
+      if (system.available && system.lastGoodAt && failTime - system.lastGoodAt < LEVELS_GRACE_MS) return;
       if (system.failures < 2) return;
-      var changed = system.available || system.active;
+      var failWasActive = system.active;
+      var changed = system.available || failWasActive;
       system.available = false;
-      system.active = false;
+      system.active = systemActiveHeld(failTime);
       system.bands = null;
-      system.lastBands = null;
-      system.lastGoodAt = 0;
-      if (changed) notify();
+      if (!systemBandsHeld(failTime)) system.lastBands = null;
+      if (!system.lastBands) system.lastGoodAt = 0;
+      if (changed || failWasActive !== system.active) notify();
     });
   }
 
@@ -469,6 +496,7 @@
       state.system.lastFetch = 0;
       state.system.failures = 0;
       state.system.lastGoodAt = 0;
+      state.system.lastActiveAt = 0;
       state.system.lastBands = null;
       if (!state.detectTimer && typeof root.setInterval === "function") {
         state.detectTimer = root.setInterval(detectTick, 200);
@@ -484,6 +512,7 @@
     state.system.loading = false;
     state.system.failures = 0;
     state.system.lastGoodAt = 0;
+    state.system.lastActiveAt = 0;
     state.system.lastBands = null;
     var changed = state.system.active || state.system.available;
     state.system.available = false;
@@ -574,7 +603,8 @@
       }
     } else {
       fetchSystemLevels();
-      ambientFrame(now());
+      var ambientAt = now();
+      if (!state.system.available && !systemBandsHeld(ambientAt)) ambientFrame(ambientAt);
       nextAudible = true;
     }
     var changed = nextAudible !== state.audible;
@@ -852,8 +882,12 @@
   }
 
   root.addEventListener("resize", function () {
+    state.viewport.dirty = true;
     if (state.mode === "visualizer" && state.audible && (state.capturing || state.ambient)) drawFrame();
   });
+  root.addEventListener("scroll", function () {
+    state.scrollHoldUntil = now() + 140;
+  }, { capture: true, passive: true });
   if (typeof doc.addEventListener === "function") {
     doc.addEventListener("visibilitychange", function () {
       if (!doc.hidden) {

@@ -32,6 +32,7 @@ Type `/` at the start of the message box on the new-chat home or in an active ch
 - `/mcps`: choose an MCP server from `~/.agents/mcp.json` by name or details. Harbor inserts `Use the <name> MCP server: ` into the message.
 - `/model`: switch the provider and model for the chat.
 - `/effort`: set the thinking effort for the current model.
+- `/compact`: summarize the chat and reduce context use in DeepAI and Freebuff chats.
 - `/agents`: open the agent spawn dialog.
 - `/new`: start a new chat.
 - `/clear`: clear the message box and attachments.

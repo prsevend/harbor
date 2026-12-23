@@ -280,9 +280,53 @@
     if (effect.resize) remove("resize", effect.resize);
   }
 
+  var scrollPaused = false;
+  var scrollResumeTimer = 0;
+
+  function clearScrollPause() {
+    if (scrollResumeTimer) {
+      try { root.clearTimeout(scrollResumeTimer); } catch (error) {   }
+      scrollResumeTimer = 0;
+    }
+    scrollPaused = false;
+  }
+
+  function pauseForScroll() {
+    var effect = state.effect;
+    if (!effect || state.reduced || !state.running || scrollPaused) return;
+    scrollPaused = true;
+    try {
+      if (effect.req && typeof root.cancelAnimationFrame === "function") root.cancelAnimationFrame(effect.req);
+    } catch (error) {   }
+  }
+
+  function resumeForScroll() {
+    scrollResumeTimer = 0;
+    if (!scrollPaused) return;
+    scrollPaused = false;
+    var effect = state.effect;
+    if (!effect || state.reduced || doc.hidden || !state.running) return;
+    try {
+      if (typeof effect.animationLoop === "function") effect.animationLoop();
+    } catch (error) {
+      warn("scroll resume failed: " + error.message);
+    }
+  }
+
+  function handleScrollActivity() {
+    var effect = state.effect;
+    if (!effect || state.reduced || !state.running) return;
+    pauseForScroll();
+    if (scrollResumeTimer) {
+      try { root.clearTimeout(scrollResumeTimer); } catch (error) {   }
+    }
+    scrollResumeTimer = root.setTimeout(resumeForScroll, 140);
+  }
+
   function pauseAnimation() {
     var effect = state.effect;
     if (!effect) return;
+    clearScrollPause();
     try {
       if (typeof root.cancelAnimationFrame === "function") root.cancelAnimationFrame(effect.req);
     } catch (error) {
@@ -307,6 +351,7 @@
   function resumeAnimation() {
     var effect = state.effect;
     if (!effect || state.running) return false;
+    clearScrollPause();
     if (!effectUsable(effect)) {
       destroyEffect();
       setFallback(true);
@@ -333,6 +378,7 @@
   function destroyEffect() {
     var effect = state.effect;
     if (!effect) return;
+    clearScrollPause();
     try {
       if (typeof effect.destroy === "function") effect.destroy();
     } catch (error) {
@@ -534,6 +580,8 @@
 
       }
     });
+
+    root.addEventListener("scroll", handleScrollActivity, true);
   }
 
 

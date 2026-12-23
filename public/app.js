@@ -104,7 +104,7 @@
     opencodeModel: "opencode/muse-ember-1.1-free",
     opencodeEffort: "max",
     freebuffModel: "deepseek/deepseek-v4-flash-fast",
-    freebuffEffort: "max",
+    freebuffEffort: "ultra",
     chatRailOpen: true,
     chatSort: "newest",
     usageTrendLine: true,
@@ -112,6 +112,7 @@
     musicWidget: true,
     audioBackground: "dots",
     audioAutoVisualizer: true,
+    chatOnboarded: false,
     chatZoom: 1,
     smoothScrolling: false,
     harborDemo: false,
@@ -127,7 +128,27 @@
       { id: "opencode/muse-ember-1.1-free", label: "Meta Muse Ember 1.1 Free", efforts: ["low", "high", "max"] },
       { id: "opencode/deepseek-v4.1-flash-free", label: "DeepSeek V4.1 Flash 1214 Free", efforts: ["low", "high", "max"] }
     ] },
-    { id: "freebuff", name: "Freebuff", model: "deepseek/deepseek-v4-flash-fast", effort: "max", fallbackModels: [] }
+    { id: "freebuff", name: "Freebuff", model: "deepseek/deepseek-v4-flash-fast", effort: "ultra", fallbackModels: [] },
+    { id: "claude", name: "Claude Code", model: "claude-opus-5-5", effort: "high", fallbackModels: [] },
+    { id: "codex", name: "Codex", model: "gpt-5.6-terra", effort: "medium", fallbackModels: [] },
+    { id: "kilo", name: "Kilo Code", model: "default", effort: "default", fallbackModels: [
+      { id: "default", label: "Kilo default", efforts: ["default"], defaultEffort: "default" }
+    ] },
+    { id: "antigravity", name: "Antigravity", model: "default", effort: "default", fallbackModels: [
+      { id: "default", label: "Antigravity default", efforts: ["default"], defaultEffort: "default" }
+    ] },
+    { id: "dsh", name: "DeepSeek Harness", model: "default", effort: "default", fallbackModels: [
+      { id: "default", label: "DeepSeek Harness default", efforts: ["default"], defaultEffort: "default" }
+    ] },
+    { id: "hermes", name: "Hermes Agent", model: "default", effort: "default", fallbackModels: [
+      { id: "default", label: "Hermes default", efforts: ["default"], defaultEffort: "default" }
+    ] },
+    { id: "cursor", name: "Cursor", model: "default", effort: "default", fallbackModels: [
+      { id: "default", label: "Cursor default", efforts: ["default"], defaultEffort: "default" }
+    ] },
+    { id: "grok", name: "Grok Build", model: "default", effort: "default", fallbackModels: [
+      { id: "default", label: "Grok Build default", efforts: ["default"], defaultEffort: "default" }
+    ] }
   ];
   const RUNNING_STATUSES = new Set([
     "running", "active", "live", "working", "busy", "in_progress",
@@ -384,6 +405,8 @@
       conversations: null,
       loading: false,
       loadingList: false,
+      listRefreshPending: false,
+      listRefreshDue: false,
       sending: false,
       queues: {},
       queueReady: false,
@@ -402,6 +425,7 @@
       modelVersion: 0,
       detailState: {},
       dom: null,
+      titleSignature: "",
       lastMessageCount: 0,
       lastConversationKey: "",
       jumpFrame: 0,
@@ -449,6 +473,57 @@
   function refreshSelectControl(select) {
     if (!select || !window.HarborSelect || typeof window.HarborSelect.refresh !== "function") return;
     try { window.HarborSelect.refresh(select); } catch (error) {   }
+  }
+
+  function hashCreate() {
+    return { a: 0x811c9dc5, b: 0x811c9dc5, n: 0 };
+  }
+
+  function hashFeed(state, value) {
+    const source = String(value);
+    let a = state.a;
+    let b = state.b;
+    for (let index = 0; index < source.length; index += 1) {
+      const code = source.charCodeAt(index);
+      a ^= code;
+      a = Math.imul(a, 0x01000193);
+      b = Math.imul(b ^ code, 0x9e3779b1);
+    }
+    state.a = a;
+    state.b = b;
+    state.n += source.length;
+  }
+
+  function hashValue(state, value) {
+    if (value === null || value === undefined) { hashFeed(state, "z"); return; }
+    const type = typeof value;
+    if (type === "string") { hashFeed(state, "s" + value.length + ":"); hashFeed(state, value); return; }
+    if (type === "number") { hashFeed(state, "#" + value + ";"); return; }
+    if (type === "boolean") { hashFeed(state, value ? "T" : "F"); return; }
+    if (Array.isArray(value)) {
+      hashFeed(state, "a" + value.length + "[");
+      for (let index = 0; index < value.length; index += 1) hashValue(state, value[index]);
+      hashFeed(state, "]");
+      return;
+    }
+    if (type === "object") {
+      const keys = Object.keys(value).sort();
+      hashFeed(state, "o" + keys.length + "{");
+      for (let index = 0; index < keys.length; index += 1) {
+        hashFeed(state, keys[index]);
+        hashFeed(state, "=");
+        hashValue(state, value[keys[index]]);
+      }
+      hashFeed(state, "}");
+      return;
+    }
+    hashFeed(state, "?");
+  }
+
+  function hashOf() {
+    const state = hashCreate();
+    for (let index = 0; index < arguments.length; index += 1) hashValue(state, arguments[index]);
+    return state.n.toString(36) + ":" + (state.a >>> 0).toString(36) + ":" + (state.b >>> 0).toString(36);
   }
 
   function makeIcon(name) {
@@ -548,7 +623,7 @@
       opencodeModel: textValue(source.opencodeModel) || DEFAULT_PREFS.opencodeModel,
       opencodeEffort: textValue(source.opencodeEffort) || DEFAULT_PREFS.opencodeEffort,
       freebuffModel: textValue(source.freebuffModel) || DEFAULT_PREFS.freebuffModel,
-      freebuffEffort: textValue(source.freebuffEffort) || DEFAULT_PREFS.freebuffEffort,
+      freebuffEffort: textValue(source.freebuffEffort) === "max" ? "ultra" : (textValue(source.freebuffEffort) || DEFAULT_PREFS.freebuffEffort),
       chatRailOpen: typeof source.chatRailOpen === "boolean" ? source.chatRailOpen : DEFAULT_PREFS.chatRailOpen,
       chatSort: ["newest", "oldest", "model", "title"].indexOf(source.chatSort) >= 0 ? source.chatSort : DEFAULT_PREFS.chatSort,
       usageTrendLine: typeof source.usageTrendLine === "boolean" ? source.usageTrendLine : DEFAULT_PREFS.usageTrendLine,
@@ -556,6 +631,7 @@
       musicWidget: typeof source.musicWidget === "boolean" ? source.musicWidget : DEFAULT_PREFS.musicWidget,
       audioBackground: source.audioBackground === "visualizer" ? "visualizer" : "dots",
       audioAutoVisualizer: typeof source.audioAutoVisualizer === "boolean" ? source.audioAutoVisualizer : DEFAULT_PREFS.audioAutoVisualizer,
+      chatOnboarded: typeof source.chatOnboarded === "boolean" ? source.chatOnboarded : DEFAULT_PREFS.chatOnboarded,
       chatZoom: normalizeChatZoom(source.chatZoom),
       smoothScrolling: typeof source.smoothScrolling === "boolean" ? source.smoothScrolling : DEFAULT_PREFS.smoothScrolling,
       harborDemo: typeof source.harborDemo === "boolean" ? source.harborDemo : DEFAULT_PREFS.harborDemo,
@@ -890,7 +966,15 @@
     return found || null;
   }
 
-  const BUILTIN_CHAT_PROVIDER_IDS = { deepai: true, opencode: true, freebuff: true };
+  const BUILTIN_CHAT_PROVIDER_IDS = {
+    deepai: true, opencode: true, freebuff: true,
+    claude: true, codex: true, kilo: true, antigravity: true,
+    dsh: true, hermes: true, cursor: true, grok: true
+  };
+  const LOCAL_CLI_CHAT_PROVIDER_IDS = {
+    claude: true, codex: true, kilo: true, antigravity: true,
+    dsh: true, hermes: true, cursor: true, grok: true
+  };
 
   function isBuiltinChatProvider(providerId) {
     return Boolean(BUILTIN_CHAT_PROVIDER_IDS[textValue(providerId).toLowerCase()]);
@@ -1867,9 +1951,89 @@
     app.usageChartCleanup = null;
   }
 
+  function treeParentAgent(ref) {
+    const sep = ref.indexOf(":");
+    if (sep < 1) return null;
+    const provider = ref.slice(0, sep).toLowerCase();
+    const id = ref.slice(sep + 1);
+    if (!id) return null;
+    const chats = Array.isArray(app.chat && app.chat.conversations) ? app.chat.conversations : [];
+    let item = null;
+    for (let i = 0; i < chats.length; i++) {
+      const row = chats[i];
+      if (!isRecord(row)) continue;
+      if (textValue(row.provider).toLowerCase() !== provider) continue;
+      if (textValue(row.id) === id || textValue(row.threadId) === id || textValue(row.registryThreadId) === id) {
+        item = row;
+        break;
+      }
+    }
+    if (!item && app.chat && app.chat.provider === provider && app.chat.threadId === id && isRecord(app.chat.conversation)) {
+      item = app.chat.conversation;
+    }
+    if (!item) return null;
+    const title = textValue(item.title) || textValue(item.name) || id;
+    return {
+      id: ref,
+      name: title,
+      title: title,
+      task: title,
+      provider: provider,
+      providerName: textValue(item.providerName) || provider,
+      model: textValue(item.model),
+      modelName: textValue(item.modelName) || textValue(item.model),
+      effort: textValue(item.effort) || null,
+      status: textValue(item.status) || "completed",
+      role: "Conversation",
+      source: "Chat",
+      startedAt: item.createdAt || item.updatedAt || null,
+      updatedAt: item.updatedAt || item.lastMessageAt || null,
+      lastMessage: textValue(item.lastMessage),
+      lastMessageAt: item.lastMessageAt || null,
+      activity: isRecord(item.activity) ? item.activity : null,
+      changedFiles: Array.isArray(item.changedFiles) ? item.changedFiles : [],
+      threadId: id,
+      conversationId: id,
+      registryThreadId: item.registryThreadId || null,
+      chatUrl: textValue(item.chatUrl) || textValue(item.link) || "",
+      link: textValue(item.link) || textValue(item.chatUrl) || "",
+      cwd: textValue(dataRecord().cwd) || ""
+    };
+  }
+
   function treeState() {
     const data = dataRecord();
-    return Object.assign({}, data, { agents: sessionAgents() });
+    const agents = sessionAgents().slice();
+    const known = new Set();
+    agents.forEach(function (agent) {
+      const provider = textValue(agent.provider).toLowerCase();
+      [agent.id, agent.threadId, agent.conversationId, agent.registryThreadId].forEach(function (value) {
+        const key = textValue(value);
+        if (!key) return;
+        known.add(key);
+        if (provider) known.add(provider + ":" + key);
+      });
+    });
+    const missing = new Set();
+    agents.forEach(function (agent) {
+      const parentId = textValue(agent.parentId);
+      if (parentId && parentId !== "root" && !known.has(parentId)) missing.add(parentId);
+    });
+    missing.forEach(function (ref) {
+      if (known.has(ref)) return;
+      const parent = treeParentAgent(ref);
+      if (!parent) return;
+      known.add(ref);
+      const provider = textValue(parent.provider).toLowerCase();
+      [parent.id, parent.threadId].forEach(function (value) {
+        const key = textValue(value);
+        if (!key) return;
+        known.add(key);
+        if (provider) known.add(provider + ":" + key);
+      });
+      agents.push(parent);
+    });
+    return Object.assign({}, data, { agents: agents });
   }
 
   function treeOptions() {
@@ -2476,7 +2640,25 @@
 
   function usageTodayDayMs() {
     const today = new Date();
-    return Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+    return Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  }
+
+  function usageLocalDayKey(ms) {
+    const date = new Date(ms);
+    return date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
+  }
+
+  function usageLocalHourKey(ms) {
+    const date = new Date(ms);
+    return usageLocalDayKey(ms) + "T" + String(date.getHours()).padStart(2, "0");
+  }
+
+  function parseUsageHour(value) {
+    const raw = textValue(value);
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})$/.exec(raw);
+    if (!match) return null;
+    const ts = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4])).getTime();
+    return Number.isFinite(ts) ? ts : null;
   }
 
   function parseUsageDay(value) {
@@ -2532,7 +2714,7 @@
       const ts = toNumber(point && point.ts);
       const tokens = toNumber(point && point.tokens) || 0;
       if (ts === null || tokens <= 0) return;
-      const date = new Date(ts).toISOString().slice(0, 10);
+      const date = usageLocalDayKey(ts);
       map.set(date, (map.get(date) || 0) + tokens);
     });
     return Array.from(map.entries()).map(function (entry) { return { date: entry[0], tokens: entry[1] }; }).sort(function (a, b) { return a.date.localeCompare(b.date); });
@@ -2557,7 +2739,7 @@
       const ts = toNumber(point.ts);
       const tokens = toNumber(point.tokens) || 0;
       if (ts === null || tokens <= 0) return;
-      const hour = new Date(ts).toISOString().slice(0, 13);
+      const hour = usageLocalHourKey(ts);
       map.set(hour, (map.get(hour) || 0) + tokens);
     });
     return Array.from(map.entries()).map(function (entry) { return { hour: entry[0], tokens: entry[1] }; }).sort(function (a, b) { return a.hour.localeCompare(b.hour); });
@@ -2592,9 +2774,9 @@
       }
       ids.forEach(function (id) {
         usageProviderHourly(id).forEach(function (point) {
-          const ts = Date.parse(point.hour + ":00:00Z");
+          const ts = parseUsageHour(point.hour);
           const tokens = toNumber(point.tokens) || 0;
-          if (!Number.isFinite(ts) || ts < start || ts > now + hourMs) return;
+          if (ts === null || ts < start || ts > now + hourMs) return;
           const index = Math.floor((ts - start) / hourMs);
           if (index >= 0 && index < buckets.length) buckets[index].tokens += tokens;
         });
@@ -2602,7 +2784,7 @@
     } else if (range === "7d" || range === "90d") {
       const days = range === "7d" ? 7 : 90;
       const today = new Date();
-      const todayUtc = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+      const todayUtc = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
       const indexByDate = new Map();
       for (let i = days - 1; i >= 0; i -= 1) {
         const date = new Date(todayUtc - i * 86400000);
@@ -2654,7 +2836,7 @@
       const nowDate = new Date();
       const indexByMonth = new Map();
       for (let i = 11; i >= 0; i -= 1) {
-        const date = new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth() - i, 1));
+        const date = new Date(Date.UTC(nowDate.getFullYear(), nowDate.getMonth() - i, 1));
         const key = date.toISOString().slice(0, 7);
         indexByMonth.set(key, buckets.length);
         buckets.push({
@@ -2678,7 +2860,7 @@
           if (/^\d{4}$/.test(year)) years.add(year);
         });
       });
-      if (!years.size) years.add(String(new Date().getUTCFullYear()));
+      if (!years.size) years.add(String(new Date().getFullYear()));
       const sorted = Array.from(years).sort();
       const indexByYear = new Map();
       sorted.forEach(function (year) {
@@ -2829,7 +3011,7 @@
       const applyButton = el("button", "btn btn-sm usage-date-apply", "Apply");
       applyButton.type = "submit";
       customBar.appendChild(applyButton);
-      customBar.appendChild(el("span", "usage-custom-summary", customRange.label + " \u00b7 UTC days"));
+      customBar.appendChild(el("span", "usage-custom-summary", customRange.label + " \u00b7 local days"));
       customBar.appendChild(errorNode);
       panel.appendChild(customBar);
     }
@@ -3161,7 +3343,7 @@
       breakdown.appendChild(row);
     });
     if (totals.length) panel.appendChild(breakdown);
-    panel.appendChild(el("p", "usage-chart-note", "Source: " + data.sourceNote + " Range: " + rangeDef.label + "." + (customRange ? " Custom ranges use UTC days." : "")));
+    panel.appendChild(el("p", "usage-chart-note", "Source: " + data.sourceNote + " Range: " + rangeDef.label + "." + (customRange ? " Custom ranges use local system days." : "")));
     view.appendChild(panel);
   }
 
@@ -3406,14 +3588,127 @@
     return "";
   }
 
+  function agentThreadIdFromHref(value) {
+    const raw = textValue(value);
+    const match = /^(?:thread|t3-thread):\/\/v1\/([^\s)]+)$/i.exec(raw);
+    return match ? match[1] : "";
+  }
+
+  function focusAgentThread(rawId) {
+    const raw = textValue(rawId);
+    if (!raw) return;
+    const plain = raw.replace(/^mcp:/i, "");
+    const candidates = [raw];
+    if (plain !== raw) candidates.push(plain);
+    else candidates.push("mcp:" + raw);
+    const list = Array.isArray(app.chat.conversations) ? app.chat.conversations : [];
+    let hit = null;
+    candidates.some(function (id) {
+      hit = list.find(function (item) {
+        return item && textValue(item.provider).toLowerCase() === "deepai" && textValue(item.id) === id;
+      });
+      return Boolean(hit);
+    });
+    openConversation("deepai", hit ? hit.id : raw);
+  }
+
+  function findAgentSummaryBlocks(source) {
+    const lines = source.split("\n");
+    const blocks = [];
+    let i = 0;
+    while (i < lines.length) {
+      const head = /^[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?Agents(?:\*\*)?[ \t]*\(([^)\n]{1,60})\)[ \t]*(?:\*\*)?:[ \t]*(?:\*\*)?[ \t]*$/i.exec(lines[i]);
+      if (!head) { i += 1; continue; }
+      const agents = [];
+      let j = i + 1;
+      let end = i;
+      while (j < lines.length) {
+        const line = lines[j];
+        if (!line.trim()) {
+          if (agents.length) break;
+          j += 1;
+          continue;
+        }
+        const linkMatch = /\[([^\]\n]{1,80})\]\(((?:thread|t3-thread):\/\/v1\/[^)\s]+)\)/g;
+        let found = [];
+        let match;
+        while ((match = linkMatch.exec(line))) {
+          const id = agentThreadIdFromHref(match[2]);
+          if (id) found.push({ name: textValue(match[1]) || id, id: id });
+        }
+        if (!found.length) break;
+        agents.push.apply(agents, found);
+        end = j;
+        j += 1;
+      }
+      if (agents.length) {
+        blocks.push({ startLine: i, endLine: end, status: textValue(head[1]), agents: agents });
+        i = end + 1;
+        continue;
+      }
+      i += 1;
+    }
+    return { lines: lines, blocks: blocks };
+  }
+
+  function renderAgentSummaryBlock(container, block) {
+    const wrap = el("div", "chat-agents");
+    attr(wrap, "role", "group");
+    attr(wrap, "aria-label", "Agents");
+    const head = el("div", "chat-agents-head");
+    head.appendChild(makeIcon("agents"));
+    head.appendChild(el("span", "chat-agents-title", "Agents"));
+    const status = textValue(block.status);
+    if (status) {
+      const tone = /complete|done|finished|success/i.test(status) ? " is-done" : /run|active|working|progress/i.test(status) ? " is-live" : "";
+      const pill = el("span", "chat-agents-status" + tone);
+      pill.appendChild(el("span", "status-dot"));
+      pill.appendChild(document.createTextNode(status));
+      head.appendChild(pill);
+    }
+    wrap.appendChild(head);
+    const list = el("div", "chat-agents-list");
+    block.agents.forEach(function (agent) {
+      const chip = el("button", "chat-agent-chip");
+      chip.type = "button";
+      attr(chip, "data-thread-id", agent.id);
+      chip.title = "Open " + agent.name + " conversation";
+      chip.appendChild(el("span", "chat-agent-dot"));
+      chip.appendChild(el("span", "chat-agent-name", agent.name));
+      list.appendChild(chip);
+    });
+    wrap.appendChild(list);
+    container.appendChild(wrap);
+  }
+
   function renderMessageText(container, value) {
     const source = typeof value === "string" ? value : "";
     if (!source.trim()) return;
-    if (window.HarborMarkdown && typeof window.HarborMarkdown.render === "function") {
-      window.HarborMarkdown.render(container, source, { copyText: copyText, makeIcon: makeIcon });
-      return;
-    }
-    container.appendChild(el("div", "chat-text-block chat-markdown chat-markdown-plain", source));
+    container.addEventListener("click", function (event) {
+      const target = event.target && event.target.closest ? event.target.closest(".chat-agent-chip, a.chat-agent-link") : null;
+      if (!target || !container.contains(target)) return;
+      const id = target.getAttribute("data-thread-id");
+      if (!id) return;
+      event.preventDefault();
+      focusAgentThread(id);
+    });
+    const renderMarkdown = function (text) {
+      if (!text.trim()) return;
+      if (window.HarborMarkdown && typeof window.HarborMarkdown.render === "function") {
+        window.HarborMarkdown.render(container, text, { copyText: copyText, makeIcon: makeIcon });
+        return;
+      }
+      container.appendChild(el("div", "chat-text-block chat-markdown chat-markdown-plain", text));
+    };
+    const parsed = findAgentSummaryBlocks(source);
+    if (!parsed.blocks.length) { renderMarkdown(source); return; }
+    let cursor = 0;
+    parsed.blocks.forEach(function (block) {
+      renderMarkdown(parsed.lines.slice(cursor, block.startLine).join("\n"));
+      renderAgentSummaryBlock(container, block);
+      cursor = block.endLine + 1;
+    });
+    renderMarkdown(parsed.lines.slice(cursor).join("\n"));
   }
 
   function chatToolStatus(tool) {
@@ -3663,13 +3958,17 @@
     return { lastAi, runningTools, activity, items };
   }
 
-  function chatTypingLabel(conversation, info) {
-    const live = info || chatLiveActivityInfo(conversation);
+  function chatLiveTypingLabel(live) {
     if (live.runningTools.length) return "Running " + chatToolLabel(live.runningTools[0]) + "\u2026";
     if (live.lastAi && (live.lastAi.thinkingLive || (!textValue(live.lastAi.text) && textValue(live.lastAi.thinking)))) return "Thinking\u2026";
     if (live.lastAi && textValue(live.lastAi.text) && live.lastAi.streaming) return "Responding\u2026";
     if (live.activity && textValue(live.activity.title)) return "Working: " + textValue(live.activity.title);
     return "Thinking\u2026";
+  }
+
+  function chatTypingLabel(conversation, info) {
+    const live = info || chatLiveActivityInfo(conversation);
+    return chatLiveTypingLabel(live);
   }
 
   function appendChatTypingTool(body, tool) {
@@ -3700,6 +3999,42 @@
     body.appendChild(section);
   }
 
+  function chatTypingActivityOutput(activity, items) {
+    const title = textValue(activity.title) || textValue(activity.type).replace(/_/g, " ") || "Activity";
+    let output = textValue(activity.output) || textValue(activity.outputPreview);
+    if (!output && items.length) {
+      const match = items.find(function (item) { return textValue(item.title) === title; }) || items[0];
+      if (match) output = textValue(match.output) || textValue(match.outputPreview);
+    }
+    return output;
+  }
+
+  function appendChatTypingActivity(wrap, activity, output) {
+    const title = textValue(activity.title) || textValue(activity.type).replace(/_/g, " ") || "Activity";
+    const detail = textValue(activity.detail) || textValue(activity.fileName);
+    const kind = chatToolKind({ toolName: title, type: activity.type });
+    const section = el("div", "chat-typing-section");
+    const head = el("div", "chat-typing-section-head");
+    head.appendChild(makeIcon(/file|change/i.test(textValue(activity.type) + " " + title) ? "file" : "terminal"));
+    head.appendChild(el("span", "", title));
+    if (textValue(activity.status)) head.appendChild(el("span", "chat-typing-meta", textValue(activity.status).replace(/[_-]+/g, " ")));
+    section.appendChild(head);
+    if (detail) {
+      section.appendChild(el("div", "chat-typing-section-label", kind === "terminal" ? "Command" : "Details"));
+      section.appendChild(el("pre", "chat-typing-pre", detail));
+    }
+    if (output) {
+      section.appendChild(el("div", "chat-typing-section-label", "Output"));
+      section.appendChild(el("pre", "chat-typing-pre is-output", output));
+    } else if (detail) {
+      section.appendChild(el("div", "chat-typing-section-label", "Output"));
+      section.appendChild(el("pre", "chat-typing-pre is-pending", "Waiting for output\u2026"));
+    }
+    if (activity.at) section.appendChild(el("div", "chat-typing-meta", "Updated " + formatRelative(activity.at)));
+    if (!detail && !output) section.appendChild(el("p", "chat-typing-empty", "No command details recorded yet."));
+    wrap.appendChild(section);
+  }
+
   function chatTypingDetailsBody(conversation, live) {
     const wrap = el("div", "chat-typing-details");
     if (live.runningTools.length) {
@@ -3708,34 +4043,7 @@
     }
     const activity = live.activity;
     if (activity) {
-      const title = textValue(activity.title) || textValue(activity.type).replace(/_/g, " ") || "Activity";
-      const detail = textValue(activity.detail) || textValue(activity.fileName);
-      let output = textValue(activity.output) || textValue(activity.outputPreview);
-      if (!output && live.items.length) {
-        const match = live.items.find(function (item) { return textValue(item.title) === title; }) || live.items[0];
-        if (match) output = textValue(match.output) || textValue(match.outputPreview);
-      }
-      const kind = chatToolKind({ toolName: title, type: activity.type });
-      const section = el("div", "chat-typing-section");
-      const head = el("div", "chat-typing-section-head");
-      head.appendChild(makeIcon(/file|change/i.test(textValue(activity.type) + " " + title) ? "file" : "terminal"));
-      head.appendChild(el("span", "", title));
-      if (textValue(activity.status)) head.appendChild(el("span", "chat-typing-meta", textValue(activity.status).replace(/[_-]+/g, " ")));
-      section.appendChild(head);
-      if (detail) {
-        section.appendChild(el("div", "chat-typing-section-label", kind === "terminal" ? "Command" : "Details"));
-        section.appendChild(el("pre", "chat-typing-pre", detail));
-      }
-      if (output) {
-        section.appendChild(el("div", "chat-typing-section-label", "Output"));
-        section.appendChild(el("pre", "chat-typing-pre is-output", output));
-      } else if (detail) {
-        section.appendChild(el("div", "chat-typing-section-label", "Output"));
-        section.appendChild(el("pre", "chat-typing-pre is-pending", "Waiting for output\u2026"));
-      }
-      if (activity.at) section.appendChild(el("div", "chat-typing-meta", "Updated " + formatRelative(activity.at)));
-      if (!detail && !output) section.appendChild(el("p", "chat-typing-empty", "No command details recorded yet."));
-      wrap.appendChild(section);
+      appendChatTypingActivity(wrap, activity, chatTypingActivityOutput(activity, live.items));
       return wrap;
     }
     if (live.lastAi && live.lastAi.thinkingLive) wrap.appendChild(el("p", "chat-typing-empty", "The model is thinking."));
@@ -3743,30 +4051,48 @@
     return wrap;
   }
 
-  function chatMessageLiveLabel(message) {
-    const tools = Array.isArray(message && message.tools) ? message.tools.filter(isRecord) : [];
-    const runningTool = tools.find(function (tool) { return chatToolStatus(tool) === "running"; });
+  function chatMessageLiveLabelText(message, text, runningTool) {
     if (message.thinkingLive) return "Thinking";
     if (runningTool) return chatToolLabel(runningTool) + " running";
-    if (textValue(message.text)) return "Responding";
+    if (textValue(text)) return "Responding";
     return "Working";
+  }
+
+  function chatMessageLiveRunningTool(message) {
+    const tools = Array.isArray(message && message.tools) ? message.tools.filter(isRecord) : [];
+    return tools.find(function (tool) { return chatToolStatus(tool) === "running"; }) || null;
+  }
+
+  function chatMessageLiveLabel(message) {
+    return chatMessageLiveLabelText(message, message && message.text, chatMessageLiveRunningTool(message));
   }
 
   const CHAT_SCROLL_SELECTOR = ".chat-thinking-text, .chat-tool-command, .chat-tool-output, .chat-change-diff, .chat-typing-pre, .chat-code";
 
-  function chatScrollKeys(container) {
+  // Stable scroll key for one inner scroll container (thinking text, tool
+  // output, diff, code block...). Matches the original captureChatScroll keys.
+  function chatScrollKeyFor(node) {
+    const details = node.closest ? node.closest("details[data-expand-key]") : null;
+    const article = details ? null : (node.closest ? node.closest("[data-message-index]") : null);
+    const base = details
+      ? details.dataset.expandKey || ""
+      : article ? "msg:" + (article.getAttribute("data-message-index") || "") : "root";
+    const className = String(node.className || "").trim().split(/\s+/)[0] || "";
+    return base + "|" + node.tagName + "|" + className;
+  }
+
+  function chatScrollNodes(container, scope) {
+    const root = scope || container;
+    return Array.prototype.slice.call(root.querySelectorAll(CHAT_SCROLL_SELECTOR));
+  }
+
+  function chatScrollKeys(container, scope) {
     const keys = new Map();
     const counts = new Map();
-    const nodes = container.querySelectorAll(CHAT_SCROLL_SELECTOR);
+    const nodes = chatScrollNodes(container, scope);
     for (let index = 0; index < nodes.length; index += 1) {
       const node = nodes[index];
-      const details = node.closest ? node.closest("details[data-expand-key]") : null;
-      const article = details ? null : (node.closest ? node.closest("[data-message-index]") : null);
-      const base = details
-        ? details.dataset.expandKey || ""
-        : article ? "msg:" + (article.getAttribute("data-message-index") || "") : "root";
-      const className = String(node.className || "").trim().split(/\s+/)[0] || "";
-      const group = base + "|" + node.tagName + "|" + className;
+      const group = chatScrollKeyFor(node);
       const count = counts.get(group) || 0;
       keys.set(node, group + "|" + count);
       counts.set(group, count + 1);
@@ -3809,198 +4135,499 @@
     });
   }
 
-  function chatRenderSignature(conversation, messages) {
-    return JSON.stringify({
-      messages: messages.map(function (message) {
-        if (!isRecord(message)) return message;
-        return {
-          id: message.id || "",
-          role: message.role || "",
-          model: message.model || "",
-          modelName: message.modelName || "",
-          effort: message.effort || "",
-          createdAt: message.createdAt || "",
-          timeLabel: message.timeLabel || "",
-          streaming: Boolean(message.streaming),
-          thinkingLive: Boolean(message.thinkingLive),
-          text: message.text || "",
-          error: message.error || null,
-          tools: Array.isArray(message.tools) ? message.tools : [],
-          changes: Array.isArray(message.changes) ? message.changes : [],
-          changedFiles: Array.isArray(message.changedFiles) ? message.changedFiles : [],
-          attachments: Array.isArray(message.attachments) ? message.attachments : []
-        };
-      }),
-      provider: conversation.provider || "",
-      model: conversation.model || "",
-      modelName: conversation.modelName || "",
-      error: conversation.error || null,
-      localError: conversation.localError || null,
-      running: Boolean(conversation.running),
-      activity: isRecord(conversation.activity) ? conversation.activity : null,
-      activityItems: Array.isArray(conversation.activityItems) ? conversation.activityItems : []
-    });
+  function chatMessageParts(message) {
+    const tools = Array.isArray(message.tools) ? message.tools : [];
+    const changes = Array.isArray(message.changes) ? message.changes : [];
+    const changedFiles = Array.isArray(message.changedFiles) ? message.changedFiles : [];
+    const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+    const text = typeof message.text === "string" ? message.text : "";
+    const liveLabel = message.streaming || message.thinkingLive
+      ? chatMessageLiveLabelText(message, message.text, chatMessageLiveRunningTool(message))
+      : "";
+    // Full message text is compared by reference equality against
+    // article._chatText (no copy, no JSON blob); only its length is in the
+    // signature key so equal-length edits still trigger the exact compare.
+    return [
+      "id=" + (message.id || ""),
+      "role=" + (message.role || ""),
+      "model=" + (message.model || ""),
+      "modelName=" + (message.modelName || ""),
+      "effort=" + (message.effort || ""),
+      "at=" + (message.createdAt || ""),
+      "time=" + chatMessageTime(message),
+      "live=" + liveLabel,
+      "text=" + text.length,
+      "data=" + hashOf(
+        message.error || null,
+        tools,
+        changes,
+        changedFiles,
+        attachments
+      )
+    ].join("\u0000");
   }
 
-  function updateLiveThinking(container, messages, signature) {
-    if (!messages.length || !container.dataset.chatSignature) return false;
-    if (signature !== container.dataset.chatSignature) return false;
-    for (let index = 0; index < messages.length; index += 1) {
-      const message = messages[index];
-      if (!isRecord(message)) continue;
-      const article = container.querySelector(".chat-msg[data-message-index=\"" + index + "\"]");
-      if (!article) return false;
-      const hasThinking = Boolean(textValue(message.thinking) || message.thinkingLive);
-      if (hasThinking !== Boolean(article.querySelector(".chat-thinking-text"))) return false;
+  // Per-message content signature. The thinking text is deliberately left out:
+  // the .chat-thinking-text node is patched in place before this runs, so a
+  // stream that only grows its thinking text never rebuilds the article.
+  function chatMessageSignature(conversation, message, messageIndex) {
+    const role = textValue(message.role).toLowerCase() === "user" ? "user" : "assistant";
+    return [
+      "i=" + messageIndex,
+      "r=" + role,
+      "p=" + (conversation.provider || ""),
+      "hasThink=" + (textValue(message.thinking) || message.thinkingLive ? "1" : "0"),
+      "t=" + (message.thinkingLive ? "1" : "0"),
+      chatMessageParts(message)
+    ].join("\u0000");
+  }
+
+  function chatTopErrorKey(conversation) {
+    const topError = conversation.error || conversation.localError || null;
+    if (!topError) return "";
+    const info = errorTitleMessage(topError, conversation.error ? "Provider error" : "Could not send");
+    return info ? JSON.stringify(info) + "\u0001" + (conversation.error ? "provider" : "send") : "";
+  }
+
+  function chatTypingDetailsSignature(live) {
+    if (live.runningTools.length) return "tools\u0000" + hashOf(live.runningTools.slice(0, 4));
+    const activity = live.activity;
+    if (activity) {
+      return "act\u0000" + hashOf(
+        activity.title, activity.type, activity.status, activity.detail, activity.fileName,
+        activity.output, activity.outputPreview, activity.at ? formatRelative(activity.at) : "",
+        chatTypingActivityOutput(activity, live.items)
+      );
     }
-    const savedScroll = captureChatScroll(container);
-    let changed = false;
-    for (let index = 0; index < messages.length; index += 1) {
-      const message = messages[index];
-      if (!isRecord(message) || !(textValue(message.thinking) || message.thinkingLive)) continue;
-      const article = container.querySelector(".chat-msg[data-message-index=\"" + index + "\"]");
-      const pre = article && article.querySelector(".chat-thinking-text");
-      if (!pre) continue;
-      const nextText = textValue(message.thinking) || "Waiting for thinking\u2026";
-      if (pre.textContent !== nextText) {
-        pre.textContent = nextText;
-        changed = true;
+    return "idle\u0000" + (live.lastAi && live.lastAi.thinkingLive ? "1" : "0");
+  }
+
+  function buildChatMessageArticle(conversation, message, messageIndex) {
+    const role = textValue(message.role).toLowerCase() === "user" ? "user" : "assistant";
+    const baseKey = role + ":" + (textValue(message.id) || String(messageIndex));
+    const item = el("article", "chat-msg is-" + role);
+    attr(item, "data-message-index", String(messageIndex));
+    const head = el("div", "chat-msg-head");
+    if (role === "user") {
+      head.appendChild(el("span", "chat-msg-role", "You"));
+    } else {
+      const modelId = textValue(message.model) || textValue(conversation.model);
+      const modelName = textValue(message.modelName)
+        || (textValue(message.model) ? chatModelName(conversation.provider, modelId) : textValue(conversation.modelName))
+        || chatModelName(conversation.provider, modelId)
+        || modelId || "Assistant";
+      const roleWrap = el("span", "chat-msg-role chat-msg-model");
+      roleWrap.appendChild(modelMark(conversation.provider, modelId));
+      roleWrap.appendChild(el("span", "chat-msg-model-name", modelName));
+      if (textValue(message.effort)) roleWrap.title = modelName + " \u00b7 " + textValue(message.effort) + " effort";
+      head.appendChild(roleWrap);
+    }
+    const timeLabel = chatMessageTime(message);
+    if (timeLabel) head.appendChild(el("span", "chat-msg-time", timeLabel));
+    if (message.streaming || message.thinkingLive) {
+      const live = el("span", "chat-msg-streaming");
+      live.appendChild(el("span", "status-dot is-live"));
+      live.appendChild(document.createTextNode(chatMessageLiveLabel(message)));
+      head.appendChild(live);
+    }
+    item.appendChild(head);
+    const body = el("div", "chat-msg-body");
+    if (textValue(message.thinking) || message.thinkingLive) {
+      const details = el("details", "chat-thinking" + (message.thinkingLive ? " is-live" : ""));
+      wireDetail(details, baseKey + "|thinking", true);
+      const summary = el("summary", "chat-thinking-summary");
+      if (message.thinkingLive) summary.appendChild(el("span", "status-dot is-live"));
+      summary.appendChild(el("span", "", message.thinkingLive ? "Thinking\u2026" : "Thinking"));
+      details.appendChild(summary);
+      const thinkingPre = el("pre", "chat-thinking-text", textValue(message.thinking) || "Waiting for thinking\u2026");
+      details.appendChild(thinkingPre);
+      item._chatThinkingText = thinkingPre;
+      body.appendChild(details);
+    }
+    let shownError = "";
+    if (message.error) {
+      const info = errorTitleMessage(message.error, "Message error");
+      if (info) shownError = info.message;
+      renderChatErrorBubble(body, message.error, "Message error");
+    }
+    item._chatShownError = shownError;
+    renderChatTools(body, message.tools, { key: baseKey, live: Boolean(message.streaming) });
+    renderChatMessageChanges(body, message, baseKey);
+    const parsedFork = parseForkNote(message.text);
+    const parsedNote = parseAttachmentNote(parsedFork.text);
+    const visibleText = textValue(parsedNote.text);
+    if (parsedFork.fork) {
+      const chip = el("div", "chat-fork-chip");
+      chip.appendChild(makeIcon("tree"));
+      chip.appendChild(el("span", "chat-fork-chip-title", "Forked from " + (parsedFork.fork.title || "another chat")));
+      body.appendChild(chip);
+    }
+    if (visibleText) renderMessageText(body, visibleText);
+    const messageFiles = Array.isArray(message.attachments) && message.attachments.length ? message.attachments : parsedNote.attachments;
+    if (Array.isArray(messageFiles) && messageFiles.length) {
+      const fileList = el("div", "chat-msg-attachments");
+      messageFiles.forEach(function (file) {
+        if (!isRecord(file)) return;
+        const chip = el("span", "chat-msg-attachment");
+        chip.appendChild(makeIcon("file"));
+        chip.appendChild(el("span", "chat-msg-attachment-name", textValue(file.name) || "file"));
+        const sizeText = attachmentSizeLabel(file.size);
+        if (sizeText) chip.appendChild(el("span", "chat-msg-attachment-size", sizeText));
+        fileList.appendChild(chip);
+      });
+      if (fileList.childNodes.length) body.appendChild(fileList);
+    }
+    if (!body.childNodes.length) body.appendChild(el("p", "chat-msg-empty", message.streaming ? "Working\u2026" : (textValue(message.thinking) ? "Reasoning only \u2014 expand Thinking to read." : "(empty message)")));
+    item.appendChild(body);
+    item._chatText = typeof message.text === "string" ? message.text : "";
+    return item;
+  }
+
+  // Capture/restore scroll offsets for the inner scrollable nodes (thinking
+  // text, tool output, diffs, code blocks) inside a small set of message
+  // articles about to be replaced. Untouched articles keep their own offsets,
+  // so the full-document querySelectorAll that captureChatScroll runs is not
+  // needed on the common streaming poll.
+  function captureChatScrollScoped(container, articles) {
+    const inner = new Map();
+    for (let index = 0; index < articles.length; index += 1) {
+      const article = articles[index];
+      if (!article || !article.isConnected) continue;
+      const counts = new Map();
+      const nodes = chatScrollNodes(container, article);
+      for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex += 1) {
+        const node = nodes[nodeIndex];
+        const group = chatScrollKeyFor(node);
+        const count = counts.get(group) || 0;
+        counts.set(group, count + 1);
+        inner.set(group + "|" + count, {
+          top: node.scrollTop,
+          left: node.scrollLeft,
+          atBottom: node.scrollHeight > node.clientHeight + 1 && chatAtScrollEnd(node, 8)
+        });
       }
     }
-    if (changed) restoreChatScroll(container, savedScroll);
-    return true;
+    return {
+      top: container.scrollTop,
+      atBottom: app.chat.followBottom !== false && chatAtScrollEnd(container, 24),
+      inner: inner
+    };
   }
 
+  function restoreChatContainerScroll(container, saved) {
+    if (!saved) return;
+    if (saved.atBottom) container.scrollTop = container.scrollHeight;
+    else container.scrollTop = Math.min(saved.top, Math.max(0, container.scrollHeight - container.clientHeight));
+    app.chat.lastScrollTop = container.scrollTop;
+  }
+
+  function restoreChatScrollScoped(container, saved, articles) {
+    restoreChatContainerScroll(container, saved);
+    if (!saved || !saved.inner || !saved.inner.size) return;
+    for (let index = 0; index < articles.length; index += 1) {
+      const article = articles[index];
+      if (!article || !article.isConnected) continue;
+      const counts = new Map();
+      const nodes = chatScrollNodes(container, article);
+      for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex += 1) {
+        const node = nodes[nodeIndex];
+        const group = chatScrollKeyFor(node);
+        const count = counts.get(group) || 0;
+        counts.set(group, count + 1);
+        const item = saved.inner.get(group + "|" + count);
+        if (!item) continue;
+        if (item.atBottom) node.scrollTop = node.scrollHeight;
+        else node.scrollTop = item.top;
+        if (item.left) node.scrollLeft = item.left;
+      }
+    }
+  }
+
+  function chatTrailerSignature(container, conversation) {
+    const parts = [];
+    parts.push("err=" + chatTopErrorKey(conversation));
+    if (conversation.running) {
+      const live = chatLiveActivityInfo(conversation);
+      parts.push("typing=" + chatLiveTypingLabel(live));
+      parts.push(hashOf(chatTypingDetailsSignature(live)));
+    }
+    return parts.join("\u0001");
+  }
+
+  // Incremental chat message rendering. Each article is keyed by index and
+  // kept in place while its per-message signature is unchanged; only changed
+  // articles are rebuilt (in place, at the same position), and the trailing
+  // error bubble / typing indicator are refreshed without touching messages.
   function renderChatMessages(container, conversation) {
     const messages = Array.isArray(conversation.messages) ? conversation.messages : [];
-    const signature = chatRenderSignature(conversation, messages);
-    if (updateLiveThinking(container, messages, signature)) return;
+    const containerSignature = [
+      conversation.provider || "",
+      conversation.model || "",
+      conversation.modelName || "",
+      messages.length ? "1" : ""
+    ].join("|");
+    const savedArticles = container._chatArticles || (container._chatArticles = []);
+    const prevCount = container._chatCount || 0;
+    const fastPath = container.dataset.chatSignature === containerSignature && container._chatTrailer && container._chatTrailer.parentNode === container;
+    if (fastPath && messages.length >= prevCount && savedArticles.length <= messages.length) {
+      // Fast path: same conversation shell and the trailer wrapper is still ours.
+      // Thinking text can be patched in place, so a thinking-only delta does
+      // not invalidate the article signature.
+      const thinkingUpdates = chatThinkingUpdates(container, messages);
+      const signatures = new Array(messages.length);
+      const changed = [];
+      for (let index = 0; index < messages.length; index += 1) {
+        const message = messages[index];
+        if (!isRecord(message)) { signatures[index] = ""; changed.push(index); continue; }
+        const signature = chatMessageSignature(conversation, message, index);
+        signatures[index] = signature;
+        const article = savedArticles[index];
+        const text = typeof message.text === "string" ? message.text : "";
+        if (!article || article.parentNode !== container || article._chatSignature !== signature || article._chatText !== text) changed.push(index);
+      }
+      const trailer = chatTrailerSignature(container, conversation);
+      const trailerChanged = trailer !== (container._chatTrailerSignature || "");
+      if (!changed.length && !trailerChanged && !thinkingUpdates.length) return;
+      const atBottom = app.chat.followBottom !== false && chatAtScrollEnd(container, 24);
+      const rebuilt = [];
+      for (let index = 0; index < changed.length; index += 1) {
+        const article = savedArticles[changed[index]];
+        if (article && article.parentNode === container) rebuilt.push(article);
+      }
+      const thinkingArticles = [];
+      for (let index = 0; index < thinkingUpdates.length; index += 1) {
+        if (thinkingArticles.indexOf(thinkingUpdates[index].article) < 0) thinkingArticles.push(thinkingUpdates[index].article);
+      }
+      const lastIndex = messages.length - 1;
+      // Streaming fast path: only the last message changed (text, thinking or
+      // both) and the view is pinned to the bottom. Untouched articles keep
+      // their own inner scroll, and the bottom stays pinned, so no
+      // querySelectorAll is needed at all.
+      const onlyLastAffected = changed.length === 0 || (changed.length === 1 && changed[0] === lastIndex);
+      const skipScrollCapture = onlyLastAffected && prevCount === messages.length && atBottom &&
+        thinkingUpdates.every(function (update) { return savedArticles.indexOf(update.article) === lastIndex; });
+      let savedScroll = null;
+      if (!skipScrollCapture) {
+        // Scope the capture to the nodes that are about to be replaced or
+        // patched (plus the open typing details when a trailer-only change
+        // can grow them).
+        const scope = rebuilt.slice();
+        thinkingArticles.forEach(function (article) { if (scope.indexOf(article) < 0) scope.push(article); });
+        if (trailerChanged) {
+          const typing = container._chatTrailer && container._chatTrailer._chatTyping;
+          if (typing && typing._chatDetails) scope.push(typing._chatDetails);
+        }
+        if (scope.length) savedScroll = captureChatScrollScoped(container, scope);
+        else if (trailerChanged) savedScroll = { top: container.scrollTop, atBottom: atBottom, inner: null };
+      }
+      applyChatThinkingUpdates(thinkingUpdates);
+      const replaced = new Map();
+      for (let index = 0; index < changed.length; index += 1) {
+        const messageIndex = changed[index];
+        const message = messages[messageIndex];
+        const prev = savedArticles[messageIndex] || null;
+        let next = null;
+        if (isRecord(message) && signatures[messageIndex] !== "") {
+          next = buildChatMessageArticle(conversation, message, messageIndex);
+          next._chatSignature = signatures[messageIndex];
+          // A message-level error bubble already covers the top-level error
+          // with the same text, so keep its "shown" marker across replacement.
+          if (prev && prev._chatShownError && next._chatShownError === prev._chatShownError) next._chatShownError = "";
+        }
+        if (next && prev && prev.parentNode === container) {
+          container.replaceChild(next, prev);
+          savedArticles[messageIndex] = next;
+          replaced.set(prev, next);
+        } else if (next) {
+          const before = prev && prev.parentNode === container ? prev : container._chatTrailer;
+          container.insertBefore(next, before && before.parentNode === container ? before : null);
+          savedArticles[messageIndex] = next;
+        } else if (prev && prev.parentNode === container) {
+          container.removeChild(prev);
+          savedArticles[messageIndex] = null;
+        }
+      }
+      savedArticles.length = messages.length;
+      container._chatCount = messages.length;
+      renderChatTrailer(container, conversation, changed.length > 0);
+      // Scope for the inner-offset restore: rebuilt/patched articles now in
+      // the DOM plus the (possibly newly built) typing details.
+      const restoreNodes = [];
+      rebuilt.concat(thinkingArticles).forEach(function (oldArticle) {
+        const node = replaced.get(oldArticle) || oldArticle;
+        if (node && node.parentNode === container && restoreNodes.indexOf(node) < 0) restoreNodes.push(node);
+      });
+      const typing = container._chatTrailer && container._chatTrailer._chatTyping;
+      if (trailerChanged && typing && typing._chatDetails && restoreNodes.indexOf(typing._chatDetails) < 0) restoreNodes.push(typing._chatDetails);
+      container._chatTrailerSignature = trailer;
+      if (skipScrollCapture) {
+        container.scrollTop = container.scrollHeight;
+        app.chat.lastScrollTop = container.scrollTop;
+      } else if (savedScroll) {
+        if (savedScroll.inner && savedScroll.inner.size) restoreChatScrollScoped(container, savedScroll, restoreNodes);
+        else restoreChatContainerScroll(container, savedScroll);
+      }
+      return;
+    }
+    // Full rebuild.
     const savedScroll = captureChatScroll(container);
     container.replaceChildren();
-    container.dataset.chatSignature = signature;
+    container.dataset.chatSignature = containerSignature;
+    savedArticles.length = 0;
+    container._chatCount = messages.length;
+    container._chatTrailerSignature = "";
+    container._chatTrailer = null;
     if (!messages.length) {
       container.appendChild(createEmptyState("No messages yet", conversation.running ? "Harbor is thinking. Messages will appear here as it works." : "This conversation has no saved messages.", null));
       return;
     }
-    const shownErrors = new Set();
     messages.forEach(function (message, messageIndex) {
-      if (!isRecord(message)) return;
-      const role = textValue(message.role).toLowerCase() === "user" ? "user" : "assistant";
-      const baseKey = role + ":" + (textValue(message.id) || String(messageIndex));
-      const item = el("article", "chat-msg is-" + role);
-      attr(item, "data-message-index", String(messageIndex));
-      const head = el("div", "chat-msg-head");
-      if (role === "user") {
-        head.appendChild(el("span", "chat-msg-role", "You"));
-      } else {
-        const modelId = textValue(message.model) || textValue(conversation.model);
-        const modelName = textValue(message.modelName)
-          || (textValue(message.model) ? chatModelName(conversation.provider, modelId) : textValue(conversation.modelName))
-          || chatModelName(conversation.provider, modelId)
-          || modelId || "Assistant";
-        const roleWrap = el("span", "chat-msg-role chat-msg-model");
-        roleWrap.appendChild(modelMark(conversation.provider, modelId));
-        roleWrap.appendChild(el("span", "chat-msg-model-name", modelName));
-        if (textValue(message.effort)) roleWrap.title = modelName + " \u00b7 " + textValue(message.effort) + " effort";
-        head.appendChild(roleWrap);
-      }
-      const timeLabel = chatMessageTime(message);
-      if (timeLabel) head.appendChild(el("span", "chat-msg-time", timeLabel));
-      if (message.streaming || message.thinkingLive) {
-        const live = el("span", "chat-msg-streaming");
-        live.appendChild(el("span", "status-dot is-live"));
-        live.appendChild(document.createTextNode(chatMessageLiveLabel(message)));
-        head.appendChild(live);
-      }
-      item.appendChild(head);
-      const body = el("div", "chat-msg-body");
-      if (textValue(message.thinking) || message.thinkingLive) {
-        const details = el("details", "chat-thinking" + (message.thinkingLive ? " is-live" : ""));
-        wireDetail(details, baseKey + "|thinking", true);
-        const summary = el("summary", "chat-thinking-summary");
-        if (message.thinkingLive) summary.appendChild(el("span", "status-dot is-live"));
-        summary.appendChild(el("span", "", message.thinkingLive ? "Thinking\u2026" : "Thinking"));
-        details.appendChild(summary);
-        details.appendChild(el("pre", "chat-thinking-text", textValue(message.thinking) || "Waiting for thinking\u2026"));
-        body.appendChild(details);
-      }
-      if (message.error) {
-        const info = errorTitleMessage(message.error, "Message error");
-        if (info) shownErrors.add(info.message);
-        renderChatErrorBubble(body, message.error, "Message error");
-      }
-      renderChatTools(body, message.tools, { key: baseKey, live: Boolean(message.streaming) });
-      renderChatMessageChanges(body, message, baseKey);
-      const parsedFork = parseForkNote(message.text);
-      const parsedNote = parseAttachmentNote(parsedFork.text);
-      const visibleText = textValue(parsedNote.text);
-      if (parsedFork.fork) {
-        const chip = el("div", "chat-fork-chip");
-        chip.appendChild(makeIcon("tree"));
-        chip.appendChild(el("span", "chat-fork-chip-title", "Forked from " + (parsedFork.fork.title || "another chat")));
-        body.appendChild(chip);
-      }
-      if (visibleText) renderMessageText(body, visibleText);
-      const messageFiles = Array.isArray(message.attachments) && message.attachments.length ? message.attachments : parsedNote.attachments;
-      if (Array.isArray(messageFiles) && messageFiles.length) {
-        const fileList = el("div", "chat-msg-attachments");
-        messageFiles.forEach(function (file) {
-          if (!isRecord(file)) return;
-          const chip = el("span", "chat-msg-attachment");
-          chip.appendChild(makeIcon("file"));
-          chip.appendChild(el("span", "chat-msg-attachment-name", textValue(file.name) || "file"));
-          const sizeText = attachmentSizeLabel(file.size);
-          if (sizeText) chip.appendChild(el("span", "chat-msg-attachment-size", sizeText));
-          fileList.appendChild(chip);
-        });
-        if (fileList.childNodes.length) body.appendChild(fileList);
-      }
-      if (!body.childNodes.length) body.appendChild(el("p", "chat-msg-empty", message.streaming ? "Working\u2026" : (textValue(message.thinking) ? "Reasoning only \u2014 expand Thinking to read." : "(empty message)")));
-      item.appendChild(body);
+      if (!isRecord(message)) { savedArticles[messageIndex] = null; return; }
+      const item = buildChatMessageArticle(conversation, message, messageIndex);
+      item._chatSignature = chatMessageSignature(conversation, message, messageIndex);
+      savedArticles[messageIndex] = item;
       container.appendChild(item);
     });
-    const topError = conversation.error || conversation.localError || null;
-    if (topError) {
-      const info = errorTitleMessage(topError, conversation.error ? "Provider error" : "Could not send");
-      if (!info || !shownErrors.has(info.message)) {
-        const errorWrap = el("div", "chat-error-wrap");
-        renderChatErrorBubble(errorWrap, topError, conversation.error ? "Provider error" : "Could not send");
-        container.appendChild(errorWrap);
-      }
-    }
-    if (conversation.running) {
-      const live = chatLiveActivityInfo(conversation);
-      const typing = el("details", "chat-typing is-live");
-      wireDetail(typing, "live|typing", false);
-      const summary = el("summary", "chat-typing-summary");
-      for (let dotIndex = 0; dotIndex < 3; dotIndex += 1) {
-        const dot = el("span", "chat-typing-dot");
-        attr(dot, "aria-hidden", "true");
-        summary.appendChild(dot);
-      }
-      summary.appendChild(el("span", "chat-typing-label", chatTypingLabel(conversation, live)));
-      typing.appendChild(summary);
-      typing.appendChild(chatTypingDetailsBody(conversation, live));
-      typing.addEventListener("toggle", function () {
-        const host = typing.parentNode;
-        if (!typing.open || !host || app.chat.followBottom === false) return;
-        host.scrollTop = host.scrollHeight;
-        app.chat.lastScrollTop = host.scrollTop;
-      });
-      container.appendChild(typing);
-    }
+    ensureChatTrailer(container);
+    renderChatTrailer(container, conversation, true);
+    container._chatTrailerSignature = chatTrailerSignature(container, conversation);
     restoreChatScroll(container, savedScroll);
   }
 
+  function ensureChatTrailer(container) {
+    let wrap = container._chatTrailer || null;
+    if (wrap && wrap.parentNode !== container) wrap = null;
+    if (!wrap) {
+      wrap = el("div", "chat-trailer-start");
+      wrap.style.display = "contents";
+      container.appendChild(wrap);
+      wrap._chatErrorKey = "";
+    }
+    container._chatTrailer = wrap;
+    return wrap;
+  }
+
+  // Renders the trailing error bubble and live typing indicator (if any) into
+  // the trailer wrapper. When only the typing label changed, only that text
+  // node is updated; details are rebuilt only when their content key changes.
+  // checkError forces the error bubble check when the article-level error
+  // bubbles changed (they suppress duplicates of the top-level error).
+  function renderChatTrailer(container, conversation, checkError) {
+    const wrap = ensureChatTrailer(container);
+    const errorKey = chatTopErrorKey(conversation);
+    if (checkError || wrap._chatErrorKey !== errorKey) {
+      wrap._chatErrorKey = errorKey;
+      const oldError = wrap.querySelector(".chat-error-wrap");
+      if (oldError) oldError.parentNode.removeChild(oldError);
+      const topError = conversation.error || conversation.localError || null;
+      if (topError) {
+        const info = errorTitleMessage(topError, conversation.error ? "Provider error" : "Could not send");
+        const shownByMessage = Array.isArray(container._chatArticles) && container._chatArticles.some(function (article) {
+          return article && article._chatShownError && info && article._chatShownError === info.message;
+        });
+        if (info && !shownByMessage) {
+          const errorWrap = el("div", "chat-error-wrap");
+          renderChatErrorBubble(errorWrap, topError, conversation.error ? "Provider error" : "Could not send");
+          wrap.insertBefore(errorWrap, wrap.firstChild);
+        }
+      }
+    }
+    let typing = wrap._chatTyping || null;
+    if (typing && typing.parentNode !== wrap) typing = null;
+    if (conversation.running) {
+      const live = chatLiveActivityInfo(conversation);
+      const label = chatLiveTypingLabel(live);
+      if (!typing) {
+        typing = el("details", "chat-typing is-live");
+        wireDetail(typing, "live|typing", false);
+        const summary = el("summary", "chat-typing-summary");
+        for (let dotIndex = 0; dotIndex < 3; dotIndex += 1) {
+          const dot = el("span", "chat-typing-dot");
+          attr(dot, "aria-hidden", "true");
+          summary.appendChild(dot);
+        }
+        const labelNode = el("span", "chat-typing-label", label);
+        summary.appendChild(labelNode);
+        const details = chatTypingDetailsBody(conversation, live);
+        typing.appendChild(summary);
+        typing.appendChild(details);
+        typing._chatLabelNode = labelNode;
+        typing._chatDetails = details;
+        typing._chatDetailsKey = chatTypingDetailsSignature(live);
+        typing.addEventListener("toggle", function () {
+          const host = typing.parentNode;
+          if (!typing.open || !host || app.chat.followBottom === false) return;
+          host.scrollTop = host.scrollHeight;
+          app.chat.lastScrollTop = host.scrollTop;
+        });
+        wrap.appendChild(typing);
+        wrap._chatTyping = typing;
+      } else {
+        if (typing._chatLabelNode && typing._chatLabelNode.textContent !== label) typing._chatLabelNode.textContent = label;
+        const detailsKey = chatTypingDetailsSignature(live);
+        if (typing._chatDetailsKey !== detailsKey) {
+          const nextDetails = chatTypingDetailsBody(conversation, live);
+          if (typing._chatDetails && typing._chatDetails.parentNode === typing) typing.replaceChild(nextDetails, typing._chatDetails);
+          else typing.appendChild(nextDetails);
+          typing._chatDetails = nextDetails;
+          typing._chatDetailsKey = detailsKey;
+          // The details contain .chat-typing-pre nodes; when the panel is open
+          // keep the transcript pinned to the bottom the toggle handler would.
+          if (typing.open && app.chat.followBottom !== false) {
+            container.scrollTop = container.scrollHeight;
+            app.chat.lastScrollTop = container.scrollTop;
+          }
+        }
+      }
+    } else if (typing) {
+      if (typing.parentNode) typing.parentNode.removeChild(typing);
+      wrap._chatTyping = null;
+    }
+  }
+
+  // Collects .chat-thinking-text nodes whose text differs from the new message
+  // so the caller can preserve scroll around the in-place patch. It only
+  // targets articles that already had a thinking block in the DOM; appearing
+  // or disappearing thinking changes the signature and rebuilds the article.
+  function chatThinkingUpdates(container, messages) {
+    const updates = [];
+    if (!messages.length) return updates;
+    const articles = container._chatArticles;
+    if (!articles) return updates;
+    for (let index = 0; index < messages.length; index += 1) {
+      const message = messages[index];
+      if (!isRecord(message) || !(textValue(message.thinking) || message.thinkingLive)) continue;
+      const article = articles[index];
+      if (!article || !article.isConnected) continue;
+      const pre = article._chatThinkingText;
+      if (!pre || !pre.isConnected) continue;
+      const nextText = textValue(message.thinking) || "Waiting for thinking\u2026";
+      if (pre.textContent !== nextText) updates.push({ article: article, node: pre, text: nextText });
+    }
+    return updates;
+  }
+
+  function applyChatThinkingUpdates(updates) {
+    for (let index = 0; index < updates.length; index += 1) {
+      updates[index].node.textContent = updates[index].text;
+    }
+  }
+
   function renderChatActivity(container, conversation) {
+    const items = Array.isArray(conversation.activityItems) ? conversation.activityItems.filter(isRecord) : [];
+    const visible = items.slice(0, 14);
+    const signature = visible.map(function (item) {
+      return [textValue(item.type), textValue(item.title), textValue(item.status), textValue(item.detail), textValue(item.fileName), item.at ? formatRelative(item.at) : ""].join("\u0001");
+    }).join("\u0002");
+    if (container.dataset.activitySignature === signature && container.dataset.activityRendered === "1") return;
+    container.dataset.activitySignature = signature;
+    container.dataset.activityRendered = "1";
     container.replaceChildren();
-    const items = Array.isArray(conversation.activityItems) ? conversation.activityItems : [];
-    if (!items.length) {
+    if (!visible.length) {
       container.appendChild(el("p", "chat-panel-empty", "No tool activity yet."));
       return;
     }
-    items.slice(0, 14).forEach(function (item) {
-      if (!isRecord(item)) return;
+    visible.forEach(function (item) {
       const row = el("div", "chat-activity-row");
       const icon = el("span", "chat-activity-icon");
       icon.appendChild(makeIcon(/file|change/i.test(textValue(item.type)) ? "file" : "terminal"));
@@ -4020,6 +4647,11 @@
 
   function renderChatChanges(container, conversation) {
     const files = Array.isArray(conversation.changedFiles) ? conversation.changedFiles.filter(function (file) { return typeof file === "string" && file.trim(); }) : [];
+    const signature = files.join("\u0001");
+    if (container.dataset.changesSignature === signature && container.dataset.changesRendered === "1") return;
+    container.dataset.changesSignature = signature;
+    container.dataset.changesRendered = "1";
+    container.replaceChildren();
     renderChangedFiles(container, files);
   }
 
@@ -4115,8 +4747,45 @@
     return block;
   }
 
+  // The session panel is only rebuilt when a value it actually prints changes:
+  // session counters, usage-limit fields, the context window, or the parts of
+  // compaction / commands / skills / tools it shows. Relative times / reset
+  // countdowns are included as their rendered text so a minute rollover still
+  // updates the panel.
+  function chatSessionSignature(conversation) {
+    const info = isRecord(conversation.sessionInfo) ? conversation.sessionInfo : {};
+    const provider = stateProviders().find(function (row) { return row && row.id === conversation.provider; }) || null;
+    const limits = provider && Array.isArray(provider.limits) ? provider.limits.slice(0, 4) : [];
+    const compactions = Array.isArray(info.compaction) ? info.compaction.slice(0, 3) : [];
+    const timeKey = [
+      compactions.map(function (event) { return isRecord(event) && event.at ? formatRelative(event.at) : ""; }).join("|"),
+      limits.map(function (limit) { return isRecord(limit) && limit.resetsAt ? formatResetCountdown(limit.resetsAt) : ""; }).join("|")
+    ].join("~");
+    return JSON.stringify([
+      textValue(conversation.provider),
+      textValue(conversation.model),
+      textValue(conversation.modelName),
+      chatModelContextWindow(conversation),
+      app.prefs && app.prefs.exactNumbers === true,
+      info.messages, info.messageLimit, info.turns, info.runs, Boolean(info.turnLimitReached),
+      isRecord(info.tokens) ? [info.tokens.total, info.tokens.input, info.tokens.output, info.tokens.cacheRead] : null,
+      info.compactionCount, info.checkpoints, info.commandCount, info.skillCount,
+      compactions.map(function (event) { return isRecord(event) ? [event.strategy, event.status] : null; }),
+      Array.isArray(info.commands) ? info.commands.slice(0, 8).map(function (command) { return isRecord(command) ? [command.value, command.count] : null; }) : [],
+      Array.isArray(info.skills) ? info.skills.slice(0, 8).map(function (skill) { return isRecord(skill) ? [skill.value, skill.count] : null; }) : [],
+      Array.isArray(info.tools) ? info.tools.slice(0, 8).map(function (tool) { return isRecord(tool) ? textValue(tool.value) : ""; }) : [],
+      Array.isArray(info.tools) ? info.tools.length : 0,
+      timeKey,
+      provider ? [provider.id, provider.tokens && provider.tokens.total, limits] : null
+    ]);
+  }
+
   function renderChatSession(container, conversation) {
     if (!container) return;
+    const signature = chatSessionSignature(conversation);
+    if (container.dataset.sessionSignature === signature && container.dataset.sessionRendered === "1") return;
+    container.dataset.sessionSignature = signature;
+    container.dataset.sessionRendered = "1";
     container.replaceChildren();
     const info = isRecord(conversation.sessionInfo) ? conversation.sessionInfo : {};
     container.appendChild(renderChatUsageLimits(conversation));
@@ -4220,11 +4889,12 @@
   function builtinChatProviderReady(providerId) {
     const id = textValue(providerId).toLowerCase();
     if (!isBuiltinChatProvider(id)) return true;
-    if (!isRecord(app.data)) return true;
+    if (!isRecord(app.data)) return false;
     const connection = stateConnections().find(function (entry) {
       return textValue(entry && (entry.id || entry.provider)) === id;
     });
     if (!connection) return false;
+    if (LOCAL_CLI_CHAT_PROVIDER_IDS[id] && connection.chatReady !== true) return false;
     const status = textValue(connection.status).toLowerCase();
     return connection.configured !== false && status !== "not_configured" && status !== "error";
   }
@@ -4251,6 +4921,12 @@
       const options = chatModelOptions(provider);
       return { provider: provider, model: (options[0] && options[0].id) || "", effort: "" };
     }
+    if (provider !== "deepai" && provider !== "opencode" && provider !== "freebuff") {
+      const options = chatModelOptions(provider);
+      const first = options[0] || null;
+      const modelId = (first && first.id) || "";
+      return { provider: provider, model: modelId, effort: first ? effortForModel(provider, modelId, first.defaultEffort || "") : "" };
+    }
     const modelKey = provider === "opencode" ? "opencodeModel" : provider === "freebuff" ? "freebuffModel" : "deepaiModel";
     const effortKey = provider === "opencode" ? "opencodeEffort" : provider === "freebuff" ? "freebuffEffort" : "deepaiEffort";
     return {
@@ -4268,6 +4944,7 @@
       providers.map(function (item) { return item.id; }),
       chatProviderSelectable
     );
+    if (!provider || !chatProviderSelectable(provider)) return { provider: "", model: "", effort: "" };
     const defaults = defaultChatSelection(provider);
     const options = chatModelOptions(provider);
     let model = (useChosen && app.newChat.model) || defaults.model;
@@ -4326,6 +5003,7 @@
     const efforts = model && Array.isArray(model.efforts) && model.efforts.length ? model.efforts : ["low", "high", "max"];
     const wanted = textValue(effortId);
     if (efforts.indexOf(wanted) >= 0) return wanted;
+    if (efforts.indexOf("ultra") >= 0) return "ultra";
     return efforts.indexOf("max") >= 0 ? "max" : efforts[efforts.length - 1];
   }
 
@@ -5064,7 +5742,8 @@
       medium: "Medium thinking",
       high: "High thinking",
       xhigh: "Extra-high thinking",
-      max: "Maximum thinking"
+      max: "Maximum thinking",
+      ultra: "Ultra thinking"
     };
     return labels[effort] || "Thinking effort";
   }
@@ -5470,12 +6149,52 @@
     }
   }
 
+  function slashCompactProvider(provider) {
+    const id = textValue(provider).toLowerCase();
+    return id === "deepai" || id === "freebuff";
+  }
+
+  function runSlashCompact() {
+    const conversation = app.chat.conversation;
+    if (!conversation || conversation.pending) {
+      announce("Open a chat first.");
+      return;
+    }
+    if (!slashCompactProvider(conversation.provider)) {
+      app.chat.error = "/compact works in DeepAI and Freebuff chats only.";
+      updateChatComposerState();
+      announce(app.chat.error);
+      return;
+    }
+    if (isConversationRunning(conversation) || app.chat.sending) {
+      const items = chatQueueItems(conversation);
+      items.push({
+        id: "q-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7),
+        text: "/compact",
+        attachments: [],
+        createdAt: new Date().toISOString()
+      });
+      app.chat.error = null;
+      saveChatQueues();
+      renderChatQueue();
+      updateChatComposerState();
+      announce("Compaction queued.");
+      return;
+    }
+    app.chat.queuePausedKey = "";
+    submitChatMessage(conversation, "/compact", [], { fromQueue: false });
+  }
+
   function executeSlashAction(action) {
     const slash = app.slash;
     const input = slash && slash.input;
     if (!input) return;
     setComposerValue(input, "");
     closeChatSlashMenu();
+    if (action === "compact") {
+      runSlashCompact();
+      return;
+    }
     if (action === "agents") {
       openSpawnDialog();
       return;
@@ -5576,6 +6295,21 @@
   }
 
   function buildNewChatPickers() {
+    if (!chatProviderOptions().length) {
+      const row = el("div", "chatgpt-home-pickers");
+      const modelSelect = el("select", "chatgpt-home-model");
+      attr(modelSelect, "aria-label", "Model for new chat");
+      modelSelect.title = "Model for new chat";
+      modelSelect.disabled = true;
+      const empty = new Option("No model ready", "");
+      empty.selected = true;
+      modelSelect.appendChild(empty);
+      refreshSelectControl(modelSelect);
+      const modelField = el("div", "chatgpt-picker chatgpt-picker-model");
+      modelField.appendChild(modelSelect);
+      row.appendChild(modelField);
+      return row;
+    }
     const selection = currentNewChatSelection();
     app.newChat.provider = selection.provider;
     app.newChat.model = selection.model;
@@ -5630,7 +6364,109 @@
     return row;
   }
 
+  function chatProviderInstallNote(providerId) {
+    const id = textValue(providerId).toLowerCase();
+    const connection = stateConnections().find(function (entry) {
+      return textValue(entry && (entry.id || entry.provider)).toLowerCase() === id;
+    });
+    const message = connection ? textValue(connection.message) : "";
+    if (message) return message;
+    return isBuiltinChatProvider(id) ? "Ready on this computer" : "Custom provider";
+  }
+
+  function buildChatOnboardingHome() {
+    const wrap = el("div", "chat-home is-chatgpt-home chat-onboarding");
+    const card = el("section", "chat-onboarding-card");
+    const providers = chatProviderOptions();
+    card.appendChild(el("p", "chat-onboarding-kicker", "Welcome to Harbor"));
+    if (!providers.length) {
+      card.appendChild(el("h2", "chat-onboarding-title", "No chat model is ready yet"));
+      card.appendChild(el("p", "chat-onboarding-copy", "Harbor did not find an installed chat provider on this computer. Install Freebuff, OpenCode or DeepAI Code, or add a custom provider in Settings."));
+      const actions = el("div", "chat-onboarding-actions");
+      const settingsButton = el("button", "chat-onboarding-start", "Open Settings");
+      settingsButton.type = "button";
+      settingsButton.addEventListener("click", function () {
+        app.prefs.chatOnboarded = true;
+        savePrefs();
+        navigateTo("settings");
+      });
+      actions.appendChild(settingsButton);
+      card.appendChild(actions);
+      wrap.appendChild(card);
+      return wrap;
+    }
+    card.appendChild(el("h2", "chat-onboarding-title", "Pick a model to start"));
+    card.appendChild(el("p", "chat-onboarding-copy", "Harbor found these chat options on this computer. Pick one, then start chatting."));
+    const installed = el("div", "chat-onboarding-providers");
+    providers.forEach(function (provider) {
+      const row = el("div", "chat-onboarding-provider");
+      row.appendChild(el("span", "chat-onboarding-provider-name", provider.name));
+      row.appendChild(el("span", "chat-onboarding-provider-note", chatProviderInstallNote(provider.id)));
+      installed.appendChild(row);
+    });
+    card.appendChild(installed);
+    let selection = currentNewChatSelection();
+    if (!selection.provider || !chatProviderSelectable(selection.provider)) {
+      const providerId = providers[0].id;
+      const fallback = defaultChatSelection(providerId);
+      const options = chatModelOptions(providerId);
+      const model = options.some(function (item) { return item.id === fallback.model; })
+        ? fallback.model
+        : ((options[0] && options[0].id) || "");
+      selection = { provider: providerId, model: model, effort: effortForModel(providerId, model, fallback.effort) };
+    }
+    const picked = { provider: selection.provider, model: selection.model, effort: selection.effort };
+    const pickerRow = el("div", "chatgpt-home-pickers chat-onboarding-pickers");
+    const modelSelect = el("select", "chatgpt-home-model");
+    attr(modelSelect, "aria-label", "Model for new chat");
+    fillChatModelOptions(modelSelect, picked.provider, picked.model, chatModelName(picked.provider, picked.model) || picked.model);
+    refreshSelectControl(modelSelect);
+    const modelField = el("div", "chatgpt-picker chatgpt-picker-model");
+    modelField.appendChild(modelSelect);
+    pickerRow.appendChild(modelField);
+    const effortSelect = el("select", "chatgpt-home-effort");
+    attr(effortSelect, "aria-label", "Effort for new chat");
+    const effortField = el("div", "chatgpt-picker chatgpt-picker-effort");
+    effortField.appendChild(effortSelect);
+    pickerRow.appendChild(effortField);
+    function syncEffort(wanted) {
+      const builtin = isBuiltinChatProvider(picked.provider);
+      effortField.hidden = !builtin;
+      fillEffortSelect(effortSelect, picked.provider, picked.model, wanted);
+      refreshSelectControl(effortSelect);
+      picked.effort = builtin ? effortSelect.value : "";
+    }
+    syncEffort(picked.effort);
+    modelSelect.addEventListener("change", function () {
+      const next = parseChatModelKey(modelSelect.value);
+      if (!next.provider || !next.model) return;
+      picked.provider = next.provider;
+      picked.model = next.model;
+      syncEffort(defaultChatSelection(next.provider).effort);
+    });
+    effortSelect.addEventListener("change", function () {
+      picked.effort = effortSelect.value;
+    });
+    card.appendChild(pickerRow);
+    const actions = el("div", "chat-onboarding-actions");
+    const startButton = el("button", "chat-onboarding-start", "Start chatting");
+    startButton.type = "button";
+    startButton.addEventListener("click", function () {
+      const chosen = adoptChatSelection(picked.provider, picked.model, picked.effort);
+      app.newChat.error = null;
+      app.prefs.chatOnboarded = true;
+      savePrefs();
+      announce("New chat on " + (chatModelName(chosen.provider, chosen.model) || chosen.model) + ".");
+      renderContent();
+    });
+    actions.appendChild(startButton);
+    card.appendChild(actions);
+    wrap.appendChild(card);
+    return wrap;
+  }
+
   function buildNewChatHome() {
+    if (!app.prefs.chatOnboarded) return buildChatOnboardingHome();
     const wrap = el("div", "chat-home is-chatgpt-home");
     wrap.appendChild(el("h2", "chat-home-title", "What\u2019s on your mind today?"));
     const selection = currentNewChatSelection();
@@ -5745,7 +6581,16 @@
     const customInfo = builtin ? null : customChatProviderInfo(provider);
     const customNotice = customInfo ? customInfo.modelsError : "";
     const locked = Boolean(conversation.pending) || app.chat.modelBusy;
-    const signature = [provider, model, effort, locked ? (app.chat.modelBusyText || (conversation.pending ? "pending" : "1")) : "0", app.chat.modelError || "", customNotice].join("|");
+    const signature = [
+      provider,
+      model,
+      textValue(conversation.modelName),
+      effort,
+      isChatProvider(provider) ? "1" : "0",
+      locked ? (app.chat.modelBusyText || (conversation.pending ? "pending" : "1")) : "0",
+      app.chat.modelError || "",
+      customNotice
+    ].join("|");
     if (!force && domChat.modelSignature === signature) return;
     domChat.modelSignature = signature;
     const bar = domChat.modelBar;
@@ -5994,6 +6839,9 @@
   function toggleChatPanel(force) {
     app.chat.sessionOpen = typeof force === "boolean" ? force : !app.chat.sessionOpen;
     applyChatPanelState();
+    if (app.chat.sessionOpen && app.section === "chat" && app.chat.conversation && app.chat.dom && app.chat.dom.main) {
+      updateChatDom(app.chat.conversation);
+    }
     announce(app.chat.sessionOpen ? "Session details shown." : "Session details hidden.");
   }
 
@@ -6101,10 +6949,19 @@
     return textValue(item && item.modelName) || textValue(item && item.model) || "Unknown model";
   }
 
+  let chatListSearchTimer = 0;
+
+  function scheduleChatListRender() {
+    if (chatListSearchTimer) window.clearTimeout(chatListSearchTimer);
+    chatListSearchTimer = window.setTimeout(function () {
+      chatListSearchTimer = 0;
+      if (app.section === "chat" && app.chat.dom && app.chat.dom.list) renderChatList();
+    }, 120);
+  }
+
   function renderChatList() {
     const domList = app.chat.dom && app.chat.dom.list;
     if (!domList) return;
-    domList.replaceChildren();
     const all = Array.isArray(app.chat.conversations) ? app.chat.conversations : [];
     const query = textValue(app.chat.query).toLowerCase();
     const visible = all.filter(function (item) {
@@ -6132,9 +6989,34 @@
         : app.chat.listError
           ? "Could not load conversations: " + app.chat.listError
           : "No conversations match.";
+      const emptySignature = "empty\u0000" + emptyText;
+      if (domList.dataset.chatListSignature === emptySignature) return;
+      domList.dataset.chatListSignature = emptySignature;
+      domList.replaceChildren();
       domList.appendChild(el("p", "chat-list-empty", emptyText));
       return;
     }
+    const signature = visible.map(function (item) {
+      const statusKey = textValue(item.status).toLowerCase();
+      const failed = statusKey === "error" || statusKey === "failed" || Boolean(item.error);
+      const running = isRunning(item) && !failed;
+      const active = app.chat.provider === item.provider && app.chat.threadId === item.id;
+      return [
+        textValue(item.provider),
+        textValue(item.id),
+        textValue(item.title) || "Untitled conversation",
+        chatListProviderName(item),
+        chatListModelName(item),
+        statusKey,
+        failed ? "1" : "0",
+        running ? "1" : "0",
+        active ? "1" : "0",
+        item.updatedAt ? formatRelative(item.updatedAt) : ""
+      ].join("\u0001");
+    }).join("\u0002");
+    if (domList.dataset.chatListSignature === signature) return;
+    domList.dataset.chatListSignature = signature;
+    domList.replaceChildren();
     visible.forEach(function (item) {
       const statusKey = textValue(item.status).toLowerCase();
       const failed = statusKey === "error" || statusKey === "failed" || Boolean(item.error);
@@ -6262,7 +7144,22 @@
     const uploading = attachments.some(function (item) { return item && item.status === "uploading"; });
     const pendingNew = Boolean(conversation && conversation.pending);
     const running = isConversationRunning(conversation) || app.chat.sending;
-    const canSend = Boolean(conversation) && !pendingNew && !app.chat.modelBusy && !uploading && (Boolean(textValue(domChat.input.value)) || hasFiles);
+    const hasText = Boolean(textValue(domChat.input.value));
+    const errorText = app.chat.error || "";
+    const signature = [
+      conversation ? "1" : "0",
+      pendingNew ? "1" : "0",
+      running ? "1" : "0",
+      app.chat.modelBusy ? "1" : "0",
+      hasFiles ? "1" : "0",
+      uploading ? "1" : "0",
+      hasText ? "1" : "0",
+      app.chat.queueBusy ? "1" : "0",
+      errorText
+    ].join("|");
+    if (domChat.composerSignature === signature) return;
+    domChat.composerSignature = signature;
+    const canSend = Boolean(conversation) && !pendingNew && !app.chat.modelBusy && !uploading && (hasText || hasFiles);
     domChat.send.disabled = !canSend;
     domChat.send.classList.toggle("is-queue", running && Boolean(conversation) && !pendingNew);
     const sendLabel = domChat.send.querySelector(".chat-send-label");
@@ -6276,25 +7173,63 @@
     }
     if (domChat.composerError) {
       domChat.composerError.hidden = !app.chat.error;
-      domChat.composerError.textContent = app.chat.error || "";
+      domChat.composerError.textContent = errorText;
     }
   }
 
   function updateChatDom(conversation, options) {
     const domChat = app.chat.dom;
     if (!domChat || !domChat.main) { renderContent(); return; }
+    if (app.section !== "chat") return;
     const opts = options || {};
-    if (domChat.title && !domChat.titleInput) {
-      domChat.title.textContent = textValue(conversation.title) || "Conversation";
-      domChat.title.title = "Double-click to rename";
+    const conversationSignature = hashOf(
+      conversation,
+      app.chat.sending ? 1 : 0,
+      app.chat.modelBusy ? 1 : 0,
+      app.chat.modelBusyText || "",
+      app.chat.modelError || "",
+      app.chat.error || "",
+      app.chat.queueBusy ? 1 : 0,
+      app.chat.queueEditingId || "",
+      app.chat.sessionOpen ? 1 : 0
+    );
+    if (!opts.forceScroll && domChat.conversationSignature === conversationSignature) return;
+    domChat.conversationSignature = conversationSignature;
+    if (domChat.mainState) setChatMainState("conversation");
+    const titleText = textValue(conversation.title) || "Conversation";
+    const titleAria = "Message " + (textValue(conversation.title) || "agent");
+    if (domChat.titleSignature !== titleText + "|" + titleAria) {
+      domChat.titleSignature = titleText + "|" + titleAria;
+      if (domChat.title && !domChat.titleInput) {
+        domChat.title.textContent = titleText;
+        domChat.title.title = "Double-click to rename";
+      }
+      if (domChat.input) attr(domChat.input, "aria-label", titleAria);
     }
-    if (domChat.input) attr(domChat.input, "aria-label", "Message " + (textValue(conversation.title) || "agent"));
     if (domChat.modelBar) renderChatModelBar(conversation);
-    if (domChat.session) renderChatSession(domChat.session, conversation);
+    const sideOpen = Boolean(app.chat.sessionOpen);
+    if (sideOpen) {
+      if (domChat.session) renderChatSession(domChat.session, conversation);
+      if (domChat.activity) renderChatActivity(domChat.activity, conversation);
+      if (domChat.changes) renderChatChanges(domChat.changes, conversation);
+    } else {
+      // Hidden panel: skip the rebuild and forget the memo so opening it
+      // renders current data instead of a stale snapshot.
+      if (domChat.session && domChat.session.dataset.sessionRendered) {
+        domChat.session.dataset.sessionRendered = "";
+        domChat.session.dataset.sessionSignature = "";
+      }
+      if (domChat.activity && domChat.activity.dataset.activityRendered) {
+        domChat.activity.dataset.activityRendered = "";
+        domChat.activity.dataset.activitySignature = "";
+      }
+      if (domChat.changes && domChat.changes.dataset.changesRendered) {
+        domChat.changes.dataset.changesRendered = "";
+        domChat.changes.dataset.changesSignature = "";
+      }
+    }
     const wasAtBottom = domChat.messages ? (app.chat.followBottom !== false && chatAtScrollEnd(domChat.messages, 24)) : true;
     if (domChat.messages) renderChatMessages(domChat.messages, conversation);
-    if (domChat.activity) renderChatActivity(domChat.activity, conversation);
-    if (domChat.changes) renderChatChanges(domChat.changes, conversation);
     updateChatComposerState();
     renderChatQueue();
     const count = Array.isArray(conversation.messages) ? conversation.messages.length : 0;
@@ -6313,126 +7248,13 @@
     return Math.round(normalizeChatZoom(value) * 100) + "%";
   }
 
-  // Smooth scrolling: velocity driven motion blur on every scroll area.
-  // blur px = scroll speed (px/ms) * INTENSITY, capped at MAX_BLUR.
-  // Slow scroll: small blur that fades in slowly. Fast scroll: stronger blur that reacts faster.
-  const MOTION_BLUR_MAX = 6;
-  const MOTION_BLUR_INTENSITY = 1.6;
-  const MOTION_BLUR_SMOOTH_SLOW = 0.1;
-  const MOTION_BLUR_SMOOTH_FAST = 0.32;
-  const MOTION_BLUR_MIN_STEP = 0.04;
-  const MOTION_BLUR_RESET_MS = 90;
-  const MOTION_BLUR_CLASS = "harbor-motion-blur";
-  const motionBlurState = new Map();
-  let smoothScrollBound = false;
-  let motionBlurReduced = false;
-
-  function motionBlurClear(state) {
-    if (state.timer) { window.clearTimeout(state.timer); state.timer = 0; }
-    if (state.raf) { window.cancelAnimationFrame(state.raf); state.raf = 0; }
-    if (state.el && state.el.classList) {
-      state.el.classList.remove(MOTION_BLUR_CLASS);
-      state.el.style.removeProperty("--motion-blur");
-    }
-  }
-
-  function motionBlurResetAll() {
-    motionBlurState.forEach(function (state) { motionBlurClear(state); });
-    motionBlurState.clear();
-  }
-
-  function motionBlurFrame(key) {
-    const state = motionBlurState.get(key);
-    if (!state) return;
-    state.raf = 0;
-    const strength = Math.min(1, Math.max(state.target, state.current) / MOTION_BLUR_MAX);
-    const smoothing = MOTION_BLUR_SMOOTH_SLOW + (MOTION_BLUR_SMOOTH_FAST - MOTION_BLUR_SMOOTH_SLOW) * strength;
-    state.current += (state.target - state.current) * smoothing;
-    const done = Math.abs(state.target - state.current) < MOTION_BLUR_MIN_STEP;
-    if (done) state.current = state.target;
-    if (state.current < 0.05) {
-      state.current = 0;
-      if (state.el && state.el.classList) {
-        state.el.classList.remove(MOTION_BLUR_CLASS);
-        state.el.style.removeProperty("--motion-blur");
-      }
-      // Keep the scroll position baseline so the next scroll event has velocity.
-      if (!state.el || !state.el.isConnected) motionBlurState.delete(key);
-      return;
-    }
-    state.el.style.setProperty("--motion-blur", state.current.toFixed(2) + "px");
-    state.el.classList.add(MOTION_BLUR_CLASS);
-    if (!done) {
-      state.raf = window.requestAnimationFrame(function () { motionBlurFrame(key); });
-    }
-  }
-
-  function motionBlurStart(key) {
-    const state = motionBlurState.get(key);
-    if (!state || state.raf) return;
-    state.raf = window.requestAnimationFrame(function () { motionBlurFrame(key); });
-  }
-
-  function motionBlurScrollTarget(event) {
-    const target = event.target;
-    if (!target || target === document || target === window) {
-      const scroller = document.scrollingElement || document.documentElement;
-      const el = document.querySelector(".main-content") || document.querySelector(".main") || document.getElementById("main") || document.body;
-      return { key: scroller, el: el, x: window.scrollX || 0, y: window.scrollY || 0 };
-    }
-    if (target.nodeType === 1 && target !== document.documentElement && target !== document.body) {
-      return { key: target, el: target, x: target.scrollLeft || 0, y: target.scrollTop || 0 };
-    }
-    return null;
-  }
-
-  function handleMotionBlurScroll(event) {
-    if (app.prefs.smoothScrolling !== true || motionBlurReduced) return;
-    const info = motionBlurScrollTarget(event);
-    if (!info || !info.el || !info.el.style) return;
-    const now = performance.now();
-    let state = motionBlurState.get(info.key);
-    if (!state) {
-      state = { el: info.el, x: info.x, y: info.y, time: now, current: 0, target: 0, raf: 0, timer: 0 };
-      motionBlurState.set(info.key, state);
-    }
-    state.el = info.el;
-    const dx = info.x - state.x;
-    const dy = info.y - state.y;
-    const elapsed = Math.max(now - state.time, 1);
-    const velocity = Math.sqrt(dx * dx + dy * dy) / elapsed;
-    state.target = Math.min(velocity * MOTION_BLUR_INTENSITY, MOTION_BLUR_MAX);
-    state.x = info.x;
-    state.y = info.y;
-    state.time = now;
-    if (state.timer) window.clearTimeout(state.timer);
-    const key = info.key;
-    state.timer = window.setTimeout(function () {
-      const live = motionBlurState.get(key);
-      if (!live) return;
-      live.timer = 0;
-      live.target = 0;
-      motionBlurStart(key);
-    }, MOTION_BLUR_RESET_MS);
-    motionBlurStart(key);
-  }
-
+  // Smooth scrolling only toggles the root class now. The motion-blur effect
+  // is disabled in CSS (filter:none), so the old capture-scroll listener and
+  // per-frame --motion-blur writes are no longer registered.
   function applySmoothScrolling() {
     const on = app.prefs.smoothScrolling === true;
     const root = document.documentElement;
     if (root) root.classList.toggle("harbor-smooth-scroll", on);
-    if (!smoothScrollBound) {
-      smoothScrollBound = true;
-      const query = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
-      motionBlurReduced = Boolean(query && query.matches);
-      if (query) {
-        const onChange = function () { motionBlurReduced = query.matches; if (motionBlurReduced) motionBlurResetAll(); };
-        if (query.addEventListener) query.addEventListener("change", onChange);
-        else if (query.addListener) query.addListener(onChange);
-      }
-      document.addEventListener("scroll", handleMotionBlurScroll, { capture: true, passive: true });
-    }
-    if (!on) motionBlurResetAll();
   }
 
   function demoActive() {
@@ -6566,7 +7388,8 @@
     if (!domChat || !domChat.messages || !domChat.jumpLatest) return;
     const container = domChat.messages;
     const gap = container.scrollHeight - container.scrollTop - container.clientHeight;
-    domChat.jumpLatest.hidden = !(container.scrollHeight > container.clientHeight + 1 && gap > 96);
+    const hidden = !(container.scrollHeight > container.clientHeight + 1 && gap > 96);
+    if (domChat.jumpLatest.hidden !== hidden) domChat.jumpLatest.hidden = hidden;
   }
 
   function scheduleChatJumpUpdate() {
@@ -6991,28 +7814,33 @@
   }
 
   function updateMusicProgress() {
+    if (document.hidden) return;
+    const widget = byId("musicWidget");
+    if (!widget || widget.hidden || app.prefs.musicWidget === false) return;
     const status = app.media.status;
     const session = status && status.available && isRecord(status.session) ? status.session : null;
     const fill = byId("musicProgressFill");
     const bar = byId("musicProgress");
     const positionLabel = byId("musicPosition");
     if (!fill || !bar || !positionLabel) return;
-    if (!session) {
-      fill.style.width = "0%";
-      attr(bar, "aria-valuenow", "0");
-      positionLabel.textContent = "0:00";
-      return;
+    let width = "0%";
+    let valueNow = "0";
+    let positionText = "0:00";
+    if (session) {
+      let position = toNumber(session.position) || 0;
+      const duration = Math.max(0, toNumber(session.duration) || 0);
+      if (session.playing && app.media.progressAt) {
+        position = app.media.progressPos + (Date.now() - app.media.progressAt) / 1000;
+      }
+      position = duration > 0 ? Math.min(Math.max(0, position), duration) : Math.max(0, position);
+      const percent = duration > 0 ? Math.max(0, Math.min(100, (position / duration) * 100)) : 0;
+      width = percent.toFixed(1) + "%";
+      valueNow = String(Math.round(percent));
+      positionText = formatMediaTime(position);
     }
-    let position = toNumber(session.position) || 0;
-    const duration = Math.max(0, toNumber(session.duration) || 0);
-    if (session.playing && app.media.progressAt) {
-      position = app.media.progressPos + (Date.now() - app.media.progressAt) / 1000;
-    }
-    position = duration > 0 ? Math.min(Math.max(0, position), duration) : Math.max(0, position);
-    const percent = duration > 0 ? Math.max(0, Math.min(100, (position / duration) * 100)) : 0;
-    fill.style.width = percent.toFixed(1) + "%";
-    attr(bar, "aria-valuenow", String(Math.round(percent)));
-    positionLabel.textContent = formatMediaTime(position);
+    if (fill.style.width !== width) fill.style.width = width;
+    if (bar.getAttribute("aria-valuenow") !== valueNow) attr(bar, "aria-valuenow", valueNow);
+    if (positionLabel.textContent !== positionText) positionLabel.textContent = positionText;
   }
 
   function currentMusicSession() {
@@ -7086,6 +7914,36 @@
     const payload = isRecord(app.media.status) ? app.media.status : {};
     const session = payload.available && isRecord(payload.session) ? payload.session : null;
     ensureMusicArt(session);
+    const duration = session ? Math.max(0, toNumber(session.duration) || 0) : 0;
+    let state = "idle";
+    if (session) state = session.playing ? "playing" : "paused";
+    else if (app.media.error) state = "unavailable";
+    const kickerText = state === "playing" ? "Now playing"
+      : state === "paused" ? "Paused"
+        : state === "unavailable" ? "Music Unavailable"
+          : "Music";
+    const titleText = session ? (textValue(session.title) || "Unknown title") : (state === "unavailable" ? "Music unavailable" : "Nothing playing");
+    let artistText;
+    if (session) {
+      const bits = [textValue(session.artist), textValue(session.album)].filter(Boolean);
+      artistText = bits.length ? bits.join(" \u00b7 ") : (textValue(session.app) || "Media");
+    } else {
+      artistText = state === "unavailable" ? (app.media.error || "Could not reach the Windows media session.") : "Start music in Helium or another app.";
+    }
+    const appLabelText = session && !session.playing ? "Paused" : "";
+    const playLabel = session && session.playing ? "Pause" : "Play";
+    const playDisabled = !session || app.media.actionBusy || (!session.canPlay && !session.canPause);
+    const prevDisabled = !session || app.media.actionBusy || !session.canPrevious;
+    const nextDisabled = !session || app.media.actionBusy || !session.canNext;
+    const durationText = formatMediaTime(duration);
+    const signature = hashOf(
+      state, kickerText, titleText, artistText, appLabelText, playLabel,
+      playDisabled ? 1 : 0, prevDisabled ? 1 : 0, nextDisabled ? 1 : 0,
+      durationText, app.media.artKey || "", app.media.artUrl || "",
+      app.media.actionBusy ? 1 : 0
+    );
+    if (widget.dataset.musicSignature === signature) return;
+    widget.dataset.musicSignature = signature;
     applyMusicArt();
     const titleEl = byId("musicTitle");
     const artistEl = byId("musicArtist");
@@ -7094,48 +7952,33 @@
     const play = byId("musicPlay");
     const prev = byId("musicPrev");
     const next = byId("musicNext");
-    const duration = session ? Math.max(0, toNumber(session.duration) || 0) : 0;
-    let state = "idle";
-    if (session) state = session.playing ? "playing" : "paused";
-    else if (app.media.error) state = "unavailable";
     widget.dataset.state = state;
-    if (kicker) {
-      if (state === "playing") kicker.textContent = "Now playing";
-      else if (state === "paused") kicker.textContent = "Paused";
-      else if (state === "unavailable") kicker.textContent = "Music Unavailable";
-      else kicker.textContent = "Music";
-    }
+    if (kicker) kicker.textContent = kickerText;
     if (titleEl) {
-      titleEl.textContent = session ? (textValue(session.title) || "Unknown title") : (state === "unavailable" ? "Music unavailable" : "Nothing playing");
-      titleEl.title = titleEl.textContent;
+      titleEl.textContent = titleText;
+      titleEl.title = titleText;
     }
     if (artistEl) {
-      if (session) {
-        const bits = [textValue(session.artist), textValue(session.album)].filter(Boolean);
-        artistEl.textContent = bits.length ? bits.join(" \u00b7 ") : (textValue(session.app) || "Media");
-      } else {
-        artistEl.textContent = state === "unavailable" ? (app.media.error || "Could not reach the Windows media session.") : "Start music in Helium or another app.";
-      }
-      artistEl.title = artistEl.textContent;
+      artistEl.textContent = artistText;
+      artistEl.title = artistText;
     }
-    if (appLabel) appLabel.textContent = session && !session.playing ? "Paused" : "";
+    if (appLabel) appLabel.textContent = appLabelText;
     if (play) {
-      play.disabled = !session || app.media.actionBusy || (!session.canPlay && !session.canPause);
-      const label = session && session.playing ? "Pause" : "Play";
-      attr(play, "aria-label", label);
-      play.title = label;
+      play.disabled = playDisabled;
+      attr(play, "aria-label", playLabel);
+      play.title = playLabel;
       play.replaceChildren(makeIcon(session && session.playing ? "pause" : "play"));
       play.classList.toggle("is-playing", Boolean(session && session.playing));
     }
-    if (prev) prev.disabled = !session || app.media.actionBusy || !session.canPrevious;
-    if (next) next.disabled = !session || app.media.actionBusy || !session.canNext;
+    if (prev) prev.disabled = prevDisabled;
+    if (next) next.disabled = nextDisabled;
     const durationEl = byId("musicDuration");
-    if (durationEl) durationEl.textContent = formatMediaTime(duration);
+    if (durationEl) durationEl.textContent = durationText;
     updateMusicProgress();
   }
 
   async function pollMedia() {
-    if (!app.auth.unlocked || app.media.loading) return;
+    if (!app.auth.unlocked || app.media.loading || document.hidden) return;
     if (app.prefs.musicWidget === false && !audioAutoEqualizerOn()) {
       if (app.media.status) {
         app.media.status = null;
@@ -7324,7 +8167,7 @@
     search.placeholder = "Search conversations";
     search.value = app.chat.query || "";
     attr(search, "aria-label", "Search conversations");
-    search.addEventListener("input", function () { app.chat.query = search.value; renderChatList(false); });
+    search.addEventListener("input", function () { app.chat.query = search.value; scheduleChatListRender(); });
     sidebar.appendChild(search);
     const list = el("div", "chat-list");
     sidebar.appendChild(list);
@@ -7358,6 +8201,7 @@
     layout.appendChild(main);
     workspace.appendChild(layout);
     view.appendChild(workspace);
+    const conversation = app.chat.conversation;
     app.chat.dom = { list: list, main: main };
     renderChatList();
     if (!app.chat.conversations && !app.chat.loadingList) loadConversations();
@@ -7366,31 +8210,10 @@
       main.appendChild(buildNewChatHome());
       return;
     }
-    if (app.chat.loading && !app.chat.conversation) {
-      const loading = el("div", "loading-state");
-      attr(loading, "role", "status");
-      loading.appendChild(el("span", "loader"));
-      loading.appendChild(el("span", "", "Loading conversation"));
-      main.appendChild(loading);
-      return;
-    }
-    if (app.chat.error && !app.chat.conversation) {
-      const retry = el("button", "btn", "Retry");
-      retry.type = "button";
-      retry.addEventListener("click", function () { loadConversation(app.chat.provider, app.chat.threadId); });
-      main.appendChild(createEmptyState("Could not load conversation", app.chat.error, retry));
-      return;
-    }
-    const conversation = app.chat.conversation;
-    if (!conversation) {
-      if (!app.chat.loading) loadConversation(app.chat.provider, app.chat.threadId);
-      main.appendChild(el("div", "loading-state", "Loading conversation\u2026"));
-      return;
-    }
     const head = el("header", "chat-head");
     const headCopy = el("div", "chat-head-copy");
     const titleRow = el("div", "chat-title-row");
-    const title = el("h2", "chat-title", textValue(conversation.title) || "Conversation");
+    const title = el("h2", "chat-title", conversation ? (textValue(conversation.title) || "Conversation") : "Conversation");
     title.title = "Double-click to rename";
     title.addEventListener("dblclick", function (event) { event.preventDefault(); startChatTitleEdit(); });
     const renameTitle = el("button", "icon-btn chat-title-edit");
@@ -7463,17 +8286,68 @@
 
     const composer = el("div", "chat-composer-wrap");
     main.appendChild(composer);
-    app.chat.dom = { list: list, main: main, title: title, titleRow: titleRow, titleInput: null, modelBar: modelBar, session: session, body: body, messages: messages, jumpLatest: jumpLatest, activity: activity, changes: changes };
+    app.chat.dom = {
+      list: list, main: main, head: head, body: body, composerWrap: composer, mainState: null,
+      title: title, titleRow: titleRow, titleInput: null, modelBar: modelBar, session: session,
+      messages: messages, jumpLatest: jumpLatest, activity: activity, changes: changes
+    };
     app.chat.followBottom = true;
     app.chat.lastScrollTop = 0;
     applyChatPanelState(body);
-    renderChatComposer(composer, conversation);
-    renderChatModelBar(conversation, true);
-    updateChatDom(conversation, { forceScroll: true });
+    renderChatComposer(composer, conversation || { title: "" });
+    if (conversation) {
+      updateChatDom(conversation, { forceScroll: true });
+      return;
+    }
+    if (app.chat.loading) {
+      setChatMainState("loading", "Loading conversation");
+      return;
+    }
+    if (app.chat.error) {
+      setChatMainState("error", app.chat.error);
+      return;
+    }
+    setChatMainState("loading", "Loading conversation");
+    loadConversation(app.chat.provider, app.chat.threadId);
+  }
+
+  function setChatMainState(kind, message) {
+    const domChat = app.chat.dom;
+    if (!domChat || !domChat.main) return;
+    if (domChat.mainState && domChat.mainState.parentNode) domChat.mainState.parentNode.removeChild(domChat.mainState);
+    domChat.mainState = null;
+    if (kind === "conversation") {
+      if (domChat.head) domChat.head.hidden = false;
+      if (domChat.body) domChat.body.hidden = false;
+      if (domChat.composerWrap) domChat.composerWrap.hidden = false;
+      return;
+    }
+    domChat.conversationSignature = "";
+    if (domChat.head) domChat.head.hidden = true;
+    if (domChat.body) domChat.body.hidden = true;
+    if (domChat.composerWrap) domChat.composerWrap.hidden = true;
+    let node;
+    if (kind === "error") {
+      const retry = el("button", "btn", "Retry");
+      retry.type = "button";
+      retry.addEventListener("click", function () { loadConversation(app.chat.provider, app.chat.threadId); });
+      node = createEmptyState("Could not load conversation", message || "", retry);
+    } else {
+      node = el("div", "loading-state");
+      attr(node, "role", "status");
+      node.appendChild(el("span", "loader"));
+      node.appendChild(el("span", "", message || "Loading conversation"));
+    }
+    domChat.main.appendChild(node);
+    domChat.mainState = node;
   }
 
   async function loadConversations(force) {
-    if (app.chat.loadingList && !force) return;
+    if (app.chat.loadingList) {
+      if (force) app.chat.listRefreshPending = true;
+      return;
+    }
+    app.chat.listRefreshPending = false;
     if (demoActive() && window.HarborDemo) {
       app.chat.conversations = window.HarborDemo.conversations();
       app.chat.listError = null;
@@ -7483,6 +8357,10 @@
         else renderContent();
       } else if (app.section === "agents" || app.section === "tree") {
         renderContent();
+      }
+      if (app.chat.listRefreshPending) {
+        app.chat.listRefreshPending = false;
+        loadConversations(true);
       }
       return;
     }
@@ -7499,14 +8377,32 @@
       if (app.section === "chat") {
         if (app.chat.dom && app.chat.dom.list) renderChatList();
         else renderContent();
-      } else if (app.section === "agents") {
+      } else if (app.section === "agents" || app.section === "tree") {
         renderContent();
+      }
+      if (app.chat.listRefreshPending) {
+        app.chat.listRefreshPending = false;
+        loadConversations(true);
       }
     }
   }
 
+  function showLoadedConversation() {
+    if (app.section !== "chat") return;
+    const domChat = app.chat.dom;
+    if (app.chat.conversation && domChat && domChat.main && domChat.messages) {
+      updateChatDom(app.chat.conversation, { forceScroll: true });
+      return;
+    }
+    if (domChat && domChat.main && domChat.messages) {
+      setChatMainState("error", app.chat.error || "Could not load conversation.");
+      return;
+    }
+    renderContent();
+  }
+
   async function loadConversation(provider, id) {
-    app.chat.fetchSeq = (app.chat.fetchSeq || 0) + 1;
+    const requestSeq = (app.chat.fetchSeq = (app.chat.fetchSeq || 0) + 1);
     app.chat.fetching = false;
     app.chat.modelVersion = 0;
     app.chat.detailState = {};
@@ -7520,28 +8416,35 @@
     app.chat.followBottom = true;
     app.chat.lastScrollTop = 0;
     cancelChatBottomScroll();
-    if (app.section === "chat") renderContent();
+    if (app.section === "chat") {
+      if (app.chat.dom && app.chat.dom.main && app.chat.dom.messages) setChatMainState("loading", "Loading conversation");
+      else renderContent();
+    }
     if (demoActive() && window.HarborDemo) {
       const demoConversation = window.HarborDemo.conversation(app.chat.provider, app.chat.threadId);
+      if (requestSeq !== app.chat.fetchSeq) return;
       if (demoConversation) app.chat.conversation = demoConversation;
       else app.chat.error = "Demo chat not found.";
       app.chat.loading = false;
-      if (app.section === "chat") renderContent();
+      showLoadedConversation();
       if (app.section === "chat" && app.chat.conversation) maybeDispatchQueue(app.chat.conversation);
       return;
     }
     try {
       const payload = await requestJSON(CHAT_URL + "?provider=" + encodeURIComponent(app.chat.provider) + "&id=" + encodeURIComponent(app.chat.threadId));
+      if (requestSeq !== app.chat.fetchSeq) return;
       if (!isRecord(payload)) throw new Error("The server sent unexpected chat data.");
       if (app.chat.provider === payload.provider && app.chat.threadId === payload.id) {
         app.chat.conversation = payload;
       }
     } catch (error) {
-      app.chat.error = errorMessage(error);
+      if (requestSeq === app.chat.fetchSeq) app.chat.error = errorMessage(error);
     } finally {
-      app.chat.loading = false;
-      if (app.section === "chat") renderContent();
-      if (app.section === "chat" && app.chat.conversation) maybeDispatchQueue(app.chat.conversation);
+      if (requestSeq === app.chat.fetchSeq) {
+        app.chat.loading = false;
+        showLoadedConversation();
+        if (app.section === "chat" && app.chat.conversation) maybeDispatchQueue(app.chat.conversation);
+      }
     }
   }
 
@@ -7565,6 +8468,7 @@
       }
       return;
     }
+    if (document.hidden && !force) return;
     const requestSeq = (app.chat.fetchSeq = (app.chat.fetchSeq || 0) + 1);
     const modelVersion = app.chat.modelVersion || 0;
     app.chat.fetching = true;
@@ -7659,7 +8563,11 @@
     const signature = JSON.stringify([
       conversation ? chatQueueKey(conversation) : "",
       items.map(function (item) {
-        return [item.id, item.text, Array.isArray(item.attachments) ? item.attachments.length : 0];
+        return [
+          item.id,
+          item.text,
+          Array.isArray(item.attachments) ? item.attachments.map(function (file) { return file && file.name ? file.name : ""; }) : []
+        ];
       }),
       app.chat.queueEditingId,
       running,
@@ -8044,6 +8952,7 @@
     app.chat.provider = nextProvider;
     app.chat.threadId = nextId;
     app.chat.conversation = null;
+    app.chat.loading = true;
     app.chat.error = null;
     app.chat.draft = "";
     clearChatAttachments();
@@ -8060,6 +8969,7 @@
     if (app.section !== "chat") navigateTo("chat", false);
     else renderContent();
     if (!app.chat.conversations) loadConversations();
+    loadConversation(nextProvider, nextId);
   }
 
   function openChatHome() {
@@ -8078,7 +8988,10 @@
     return textValue(match && match.id) || textValue(value) || "unknown";
   }
 
+  let mergedModelsCacheData = null;
+  let mergedModelsCache = null;
   function mergedModels() {
+    if (mergedModelsCacheData === app.data && mergedModelsCache) return mergedModelsCache;
     const map = new Map();
     function add(model, fallbackProvider) {
       const id = textValue(model.id);
@@ -8112,7 +9025,9 @@
         add(model, provider.id || provider.name);
       });
     });
-    return Array.from(map.values());
+    mergedModelsCache = Array.from(map.values());
+    mergedModelsCacheData = app.data;
+    return mergedModelsCache;
   }
 
   function modelProvidersFor(models) {
@@ -8795,7 +9710,7 @@
     const spec = SETTINGS_PREFS.find(function (item) { return item.id === providerId; });
     if (!spec) return [];
     const map = new Map();
-    (spec.fallbackModels || []).forEach(function (model) { map.set(model.id, { id: model.id, label: model.label, efforts: model.efforts.slice(), contextWindow: model.contextWindow || null }); });
+    (spec.fallbackModels || []).forEach(function (model) { map.set(model.id, { id: model.id, label: model.label, efforts: model.efforts.slice(), defaultEffort: model.defaultEffort || null, contextWindow: model.contextWindow || null }); });
     mergedModels().forEach(function (model) {
       if (model.provider !== providerId) return;
       const id = textValue(model.id);
@@ -8804,12 +9719,14 @@
       if (providerId === "opencode" && id.indexOf("opencode/") !== 0) return;
       const existing = map.get(id) || {};
       const label = textValue(model.label) || textValue(model.name) || existing.label || id;
-      const effortOrder = (providerId === "deepai" || providerId === "freebuff") ? ["off", "minimal", "low", "medium", "high", "xhigh", "max"] : ["low", "high", "max"];
+      const effortOrder = providerId === "freebuff"
+        ? ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+        : (providerId === "deepai" ? ["off", "minimal", "low", "medium", "high", "xhigh", "max"] : ["low", "high", "max"]);
       const combined = new Set([].concat(existing.efforts || [], Array.isArray(model.efforts) ? model.efforts : []));
       if (!combined.size) ["low", "high", "max"].forEach(function (level) { combined.add(level); });
       const efforts = effortOrder.filter(function (level) { return combined.has(level); });
       combined.forEach(function (level) { if (efforts.indexOf(level) < 0) efforts.push(level); });
-      map.set(id, { id: id, label: label, efforts: efforts, contextWindow: model.contextWindow || existing.contextWindow || null });
+      map.set(id, { id: id, label: label, efforts: efforts, defaultEffort: model.defaultEffort || existing.defaultEffort || null, contextWindow: model.contextWindow || existing.contextWindow || null });
     });
     if (providerId === "deepai" && map.has("muse-ember")) {
       const muse = map.get("muse-ember");
@@ -8862,7 +9779,8 @@
       select.appendChild(option);
     });
     const wanted = textValue(currentEffort);
-    select.value = efforts.indexOf(wanted) >= 0 ? wanted : (efforts.indexOf("max") >= 0 ? "max" : efforts[efforts.length - 1]);
+    select.value = efforts.indexOf(wanted) >= 0 ? wanted
+      : (efforts.indexOf("ultra") >= 0 ? "ultra" : (efforts.indexOf("max") >= 0 ? "max" : efforts[efforts.length - 1]));
     refreshSelectControl(select);
     return select.value;
   }
@@ -10918,7 +11836,8 @@
       document.body.classList.remove("chat-sidebar-open", "chat-drawer-open", "chat-session-open", "chat-panel-open");
     }
     renderAll();
-    if ((section === "agents" || section === "chat") && !app.chat.conversations && !app.chat.loadingList) loadConversations();
+    if ((section === "agents" || section === "chat" || section === "tree") && !app.chat.conversations && !app.chat.loadingList) loadConversations();
+    if (section === "chat" && !app.providers && !app.providersLoading) loadProviders();
     if (section === "settings") loadProviders();
     if (changed) {
       window.scrollTo(0, 0);
@@ -11048,10 +11967,34 @@
     }).join("~");
   }
 
+  function liveViewRoot() {
+    if (app.section !== "overview" && app.section !== "agents") return null;
+    const content = dom.content;
+    if (!content || !content.isConnected) return null;
+    return content;
+  }
+
+  function liveAgentRefs(node) {
+    if (node._liveRefs) return node._liveRefs;
+    node._liveRefs = {
+      status: Array.prototype.slice.call(node.querySelectorAll("[data-live-status]")),
+      dots: Array.prototype.slice.call(node.querySelectorAll(".status-dot")),
+      model: Array.prototype.slice.call(node.querySelectorAll("[data-live-model]")),
+      last: Array.prototype.slice.call(node.querySelectorAll("[data-live-last]")),
+      activity: Array.prototype.slice.call(node.querySelectorAll("[data-live-activity]")),
+      files: Array.prototype.slice.call(node.querySelectorAll("[data-live-files]"))
+    };
+    return node._liveRefs;
+  }
+
   function updateLiveTimeDom() {
+    const root = liveViewRoot();
+    if (!root) return;
+    const labels = root.querySelectorAll("[data-live-agent-time]");
+    if (!labels.length) return;
     const byId = new Map();
     sessionAgents().forEach(function (agent) { byId.set(textValue(agent.id), agent); });
-    document.querySelectorAll("[data-live-agent-time]").forEach(function (label) {
+    labels.forEach(function (label) {
       const host = label.closest("[data-live-agent]");
       const agent = host ? byId.get(host.getAttribute("data-live-agent")) : null;
       if (!agent) return;
@@ -11061,34 +12004,60 @@
       if (!activityDate) return;
       if (label.getAttribute("data-live-agent-time") === "row") {
         const prefix = latestActivity ? "Last active " : "Started ";
-        label.textContent = prefix + formatRelative(activity);
-        label.title = prefix + formatTime(activityDate, { withDate: true });
+        const text = prefix + formatRelative(activity);
+        const title = prefix + formatTime(activityDate, { withDate: true });
+        if (label.textContent !== text) label.textContent = text;
+        if (label.title !== title) label.title = title;
         return;
       }
-      label.textContent = formatRelative(activity);
+      const text = formatRelative(activity);
+      if (label.textContent !== text) label.textContent = text;
       const cardTime = label.closest(".agent-card-time");
-      if (cardTime) cardTime.title = formatTime(activityDate, { withDate: true });
+      const title = formatTime(activityDate, { withDate: true });
+      if (cardTime && cardTime.title !== title) cardTime.title = title;
     });
   }
 
   function updateLiveDom() {
+    const root = liveViewRoot();
+    if (!root) return;
+    const nodes = root.querySelectorAll("[data-live-agent]");
+    if (!nodes.length) return;
     const byId = new Map();
     sessionAgents().forEach(function (agent) { byId.set(textValue(agent.id), agent); });
-    document.querySelectorAll("[data-live-agent]").forEach(function (node) {
+    nodes.forEach(function (node) {
       const agent = byId.get(node.getAttribute("data-live-agent"));
       if (!agent) return;
       const running = isRunning(agent);
-      node.classList.toggle("is-running", running);
       const liveLabel = agentStatusLabel(agent);
-      node.querySelectorAll("[data-live-status]").forEach(function (label) { label.textContent = liveLabel; });
-      node.querySelectorAll(".status-dot").forEach(function (dot) { dot.classList.toggle("is-live", running); });
-      node.querySelectorAll("[data-live-model]").forEach(function (label) {
-        const model = textValue(agent.modelName) || textValue(agent.model);
-        if (model) label.textContent = model;
+      const model = textValue(agent.modelName) || textValue(agent.model);
+      const last = agentLastMessage(agent);
+      const activity = agentActivityText(agent) || "No tool activity yet";
+      const files = changedFileList(agent);
+      const filesKey = files.join("\u0000");
+      const signature = [running ? "1" : "0", liveLabel, model, last, activity, filesKey].join("\u0001");
+      if (node._liveSignature === signature) return;
+      node._liveSignature = signature;
+      node.classList.toggle("is-running", running);
+      const refs = liveAgentRefs(node);
+      refs.status.forEach(function (label) {
+        if (label.textContent !== liveLabel) label.textContent = liveLabel;
       });
-      node.querySelectorAll("[data-live-last]").forEach(function (label) { label.textContent = agentLastMessage(agent); });
-      node.querySelectorAll("[data-live-activity]").forEach(function (label) { label.textContent = agentActivityText(agent) || "No tool activity yet"; });
-      node.querySelectorAll("[data-live-files]").forEach(function (box) { renderChangedFiles(box, changedFileList(agent)); });
+      refs.dots.forEach(function (dot) { dot.classList.toggle("is-live", running); });
+      refs.model.forEach(function (label) {
+        if (model && label.textContent !== model) label.textContent = model;
+      });
+      refs.last.forEach(function (label) {
+        if (label.textContent !== last) label.textContent = last;
+      });
+      refs.activity.forEach(function (label) {
+        if (label.textContent !== activity) label.textContent = activity;
+      });
+      refs.files.forEach(function (box) {
+        if (box._liveFilesKey === filesKey) return;
+        box._liveFilesKey = filesKey;
+        renderChangedFiles(box, files);
+      });
     });
     updateLiveTimeDom();
   }
@@ -11151,12 +12120,17 @@
     app.pollTimers.push(window.setInterval(function () {
       if (!app.auth.unlocked || document.hidden) return;
       ticks += 1;
-      fetchLive();
+      const active = runningAgents().length > 0;
+      if (active || ticks % 5 === 0) fetchLive();
       if (app.section === "chat") {
         const conversation = app.chat.conversation;
         const live = Boolean(app.chat.sending || (conversation && (conversation.running || conversation.status === "running")));
-        if (live || ticks % 5 === 0) refreshChat();
-        if (ticks % 10 === 0) loadConversations(true);
+        if (app.chat.listRefreshDue && !app.chat.loadingList && !app.chat.fetching) {
+          app.chat.listRefreshDue = false;
+          loadConversations();
+        }
+        if (!app.chat.fetching && (live || ticks % 5 === 0)) refreshChat();
+        if (ticks % 10 === 0) app.chat.listRefreshDue = true;
       }
     }, LIVE_MS));
   }
@@ -12189,7 +13163,12 @@
     startMediaPolling();
     renderAll();
     loadState();
-    loadProviders();
+    const loadProvidersSoon = function () {
+      if (!app.providers && !app.providersLoading) loadProviders();
+    };
+    if (app.section === "settings" || app.section === "chat") loadProviders();
+    else if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(loadProvidersSoon, { timeout: 3000 });
+    else window.setTimeout(loadProvidersSoon, 1200);
     if (app.section === "agents" || app.section === "chat") loadConversations();
   }
 

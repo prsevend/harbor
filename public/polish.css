@@ -350,7 +350,6 @@
   color: var(--text);
   font-family: var(--sans, sans-serif);
   isolation: isolate;
-  backdrop-filter: blur(18px);
   transition: width 160ms ease, padding 160ms ease, border-radius 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
 }
 
@@ -836,10 +835,12 @@ html.harbor-locked .chat-context-menu {
   }
 }
 
-/* Smooth scrolling: velocity motion blur on every scroll area */
+/* Smooth scrolling: motion blur is disabled; a whole-container filter
+   forces costly re-rasterization on every scroll frame. The class and
+   --motion-blur variable are kept harmless if still set by app.js. */
 html.harbor-smooth-scroll .harbor-motion-blur {
-  filter: blur(var(--motion-blur, 0px));
-  will-change: filter;
+  filter: none;
+  will-change: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {

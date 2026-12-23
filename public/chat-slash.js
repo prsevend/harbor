@@ -6,6 +6,7 @@
     { name: "mcps", label: "MCPs", description: "Choose an MCP server to use", submenu: "mcps" },
     { name: "model", label: "Model", description: "Switch the model or provider", submenu: "model" },
     { name: "effort", label: "Effort", description: "Set thinking effort", submenu: "effort" },
+    { name: "compact", label: "Compact", description: "Summarize the chat and reduce context use", action: "compact" },
     { name: "agents", label: "Agents", description: "Spawn a team of agents", action: "agents" },
     { name: "new", label: "New chat", description: "Start a new chat", action: "new" },
     { name: "clear", label: "Clear", description: "Clear the message box and attachments", action: "clear" }

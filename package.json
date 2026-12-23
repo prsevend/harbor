@@ -1,6 +1,6 @@
 {
   "name": "harbor",
-  "version": "1.22.0",
+  "version": "1.3.0",
   "description": "Local dashboard for AI coding agents: running agents, token usage, models, provider connections, limits, and chat.",
   "private": true,
   "type": "module",

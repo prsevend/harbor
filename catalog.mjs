@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { detectInstalledProviders } from './detect.mjs';
 import { envPath, homePath } from './paths.mjs';
 import { USAGE_SOURCES } from './usage-sources.mjs';
+import { localCliCatalogModels } from './local-cli-agents.mjs';
 
 const CODEX_CACHE = envPath('HARBOR_CODEX_MODELS_CACHE', homePath('.codex', 'models_cache.json'));
 const DEEPAI_MODELS_JSON = envPath(
@@ -99,8 +100,8 @@ const CORE_PROVIDERS = [
   },
   {
     id: 'claude',
-    name: 'Claude',
-    shortName: 'Claude',
+    name: 'Claude Code',
+    shortName: 'Claude Code',
     color: '#C15F3C',
     accent: '#F4C7B5',
     tagline: 'Polished reasoning for long-horizon work.',
@@ -114,6 +115,78 @@ const CORE_PROVIDERS = [
       baseUrlPlaceholder: 'https://api.anthropic.com',
       help: 'Only listed when Claude usage data or a saved Claude connection exists. A key stays in data/connections.json.',
     },
+  },
+  {
+    id: 'kilo',
+    name: 'Kilo Code',
+    shortName: 'Kilo Code',
+    color: '#F97316',
+    accent: '#FED7AA',
+    tagline: 'Open-source coding agent with local CLI chat.',
+    description: 'Kilo Code runs through its local CLI. Harbor reads its local usage database and can chat with Kilo Code through the CLI.',
+    logo: null,
+    mode: 'local',
+    connect: { mode: 'local', label: 'Detect Kilo Code', keyPlaceholder: '', baseUrlPlaceholder: '', help: 'Kilo Code is detected from the local kilo CLI or its usage database.' },
+  },
+  {
+    id: 'antigravity',
+    name: 'Antigravity',
+    shortName: 'Antigravity',
+    color: '#4285F4',
+    accent: '#BFDBFE',
+    tagline: 'Google Antigravity CLI and IDE usage.',
+    description: 'Antigravity usage is read from local session files. Harbor can chat with the Antigravity CLI when it is installed.',
+    logo: null,
+    mode: 'local',
+    connect: { mode: 'local', label: 'Detect Antigravity', keyPlaceholder: '', baseUrlPlaceholder: '', help: 'Antigravity is detected from the agy CLI or its local session files.' },
+  },
+  {
+    id: 'dsh',
+    name: 'DeepSeek Harness',
+    shortName: 'DeepSeek Harness',
+    color: '#4D6BFE',
+    accent: '#C7D2FE',
+    tagline: 'Open-source DeepSeek agent harness.',
+    description: 'DeepSeek Harness usage is read from local session files. Harbor can chat with the dsh CLI in headless mode.',
+    logo: null,
+    mode: 'local',
+    connect: { mode: 'local', label: 'Detect DeepSeek Harness', keyPlaceholder: '', baseUrlPlaceholder: '', help: 'DeepSeek Harness is detected from the dsh CLI or its local session files.' },
+  },
+  {
+    id: 'hermes',
+    name: 'Hermes Agent',
+    shortName: 'Hermes Agent',
+    color: '#8B5CF6',
+    accent: '#DDD6FE',
+    tagline: 'Open-source Nous Research agent.',
+    description: 'Hermes Agent usage is read from its local state database. Harbor can chat with the hermes CLI in oneshot mode.',
+    logo: null,
+    mode: 'local',
+    connect: { mode: 'local', label: 'Detect Hermes Agent', keyPlaceholder: '', baseUrlPlaceholder: '', help: 'Hermes Agent is detected from the hermes CLI or its local state database.' },
+  },
+  {
+    id: 'cursor',
+    name: 'Cursor',
+    shortName: 'Cursor',
+    color: '#22D3EE',
+    accent: '#CFFAFE',
+    tagline: 'Cursor agent CLI chat and local data.',
+    description: 'Cursor is proprietary. Harbor can read local Cursor files and chat through the Cursor agent CLI when it is installed.',
+    logo: null,
+    mode: 'local',
+    connect: { mode: 'local', label: 'Detect Cursor', keyPlaceholder: '', baseUrlPlaceholder: '', help: 'Cursor is detected from the cursor agent CLI or its local files.' },
+  },
+  {
+    id: 'grok',
+    name: 'Grok Build',
+    shortName: 'Grok Build',
+    color: '#E879F9',
+    accent: '#FAE8FF',
+    tagline: 'xAI Grok Build CLI and local sessions.',
+    description: 'Grok Build usage is read from local session files. Harbor can chat with the grok CLI in headless mode.',
+    logo: null,
+    mode: 'local',
+    connect: { mode: 'local', label: 'Detect Grok Build', keyPlaceholder: '', baseUrlPlaceholder: '', help: 'Grok Build is detected from the grok CLI or its local session files.' },
   },
 ];
 
@@ -242,8 +315,8 @@ function freebuffModel(row) {
 
 
 const FREEBUFF_SPECS = [
-  ['deepseek/deepseek-v4-flash-fast', 'DeepSeek V4.1 Flash Fast', { key: 'm-096e75164d', contextWindow: 1048576, efforts: ['minimal', 'low', 'high', 'max'], defaultEffort: 'low', notes: 'Fastest · Freebuff default.' }],
-  ['deepseek/deepseek-v4-flash', 'DeepSeek V4.1 Flash', { key: 'm-8db1ccbba6', contextWindow: 1048576, efforts: ['minimal', 'low', 'high'], defaultEffort: 'low', notes: 'Steady speed.' }],
+  ['deepseek/deepseek-v4-flash-fast', 'DeepSeek V4.1 Flash Fast', { key: 'm-096e75164d', contextWindow: 1048576, efforts: ['minimal', 'low', 'high', 'max', 'ultra'], defaultEffort: 'low', notes: 'Fastest · Freebuff default.' }],
+  ['deepseek/deepseek-v4-flash', 'DeepSeek V4.1 Flash', { key: 'm-8db1ccbba6', contextWindow: 1048576, efforts: ['minimal', 'low', 'high', 'max'], defaultEffort: 'low', notes: 'Steady speed.' }],
   ['openai/gpt-6-luna', 'GPT-6 Luna', { key: 'm-5a5d0e255e', contextWindow: 1000000, efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', notes: 'Strong all-around · paid plan.' }],
   ['upstage/solar-mini4', 'Solar Mini 4.5', { key: 'm-69307952f8', contextWindow: 500000, efforts: ['high'], defaultEffort: 'high', fixedEffort: true, notes: 'Fast and light · fixed reasoning.' }],
   ['upstage/solar-pro4', 'Solar Pro 4', { key: 'm-9a7e098cc1', contextWindow: 500000, efforts: ['high'], defaultEffort: 'high', fixedEffort: true, notes: 'Upstage flagship · fixed reasoning.' }],
@@ -455,6 +528,7 @@ export function getCatalog(options = {}) {
       })
     : [];
   const deepaiModels = active.has('deepai') ? readDeepAiModels() : [];
+  const localCliModels = localCliCatalogModels(active);
 
   return {
     providers: ALL_PROVIDERS.filter((provider) => active.has(provider.id)).map((provider) => ({
@@ -467,6 +541,7 @@ export function getCatalog(options = {}) {
       ...claudeModels,
       ...freebuffModels,
       ...opencodeModels,
+      ...localCliModels,
     ],
   };
 }

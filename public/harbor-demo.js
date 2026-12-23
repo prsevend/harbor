@@ -64,8 +64,14 @@
   PROVIDERS.forEach(function (provider) { PROVIDER_BY_ID[provider.id] = provider; });
 
   function pad2(value) { return value < 10 ? "0" + value : String(value); }
-  function dayKey(ms) { return new Date(ms).toISOString().slice(0, 10); }
-  function dayStart(ms) { var d = new Date(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); }
+  function dayKey(ms) {
+    var d = new Date(ms);
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+  }
+  function dayStart(ms) {
+    var d = new Date(ms);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  }
   function iso(ms) { return new Date(ms).toISOString(); }
   function round(value) { return Math.round(value); }
 
@@ -114,7 +120,7 @@
     for (var offset = HISTORY_DAYS - 1; offset >= 0; offset -= 1) {
       var dateMs = today - offset * DAY_MS;
       var date = dayKey(dateMs);
-      var weekday = new Date(dateMs).getUTCDay();
+      var weekday = new Date(dateMs).getDay();
       var weekend = weekday === 0 || weekday === 6 ? 0.62 : 1;
       var trend = 0.72 + ((HISTORY_DAYS - offset) / HISTORY_DAYS) * 0.5;
       var dayTotal = provider.baseDaily * weekend * trend * (0.68 + rng() * 0.64);

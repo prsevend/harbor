@@ -12,6 +12,12 @@
   var doc = root.document;
   var MAX_DEPTH = 8;
   var UrlCtor = root.URL || (typeof URL !== "undefined" ? URL : null);
+  var MAX_CACHE_ENTRIES = 200;
+  var cache = typeof Map === "function" ? new Map() : null;
+  var iconIds = typeof WeakMap === "function" ? new WeakMap() : null;
+  var nextIconId = 1;
+  var INLINE_SPECIAL_CHAR = /[\n\\`*_~\[hH]/;
+  var INLINE_SPECIAL_SCAN = /[\n\\`*_~\[hH]/g;
 
   function create(tag, className, text) {
     var node = doc.createElement(tag);
@@ -38,6 +44,20 @@
       }
     }
     return /\s/.test(value) ? "" : value;
+  }
+
+  function threadId(raw) {
+    var value = String(raw == null ? "" : raw).trim();
+    var match = /^(?:thread|t3-thread):\/\/v1\/([^\s)]+)$/i.exec(value);
+    return match ? match[1] : "";
+  }
+
+  function countChar(value, target) {
+    var count = 0;
+    for (var index = 0; index < value.length; index += 1) {
+      if (value.charAt(index) === target) count += 1;
+    }
+    return count;
   }
 
   function makeAnchor(safe) {
@@ -106,6 +126,15 @@
     while (i < text.length) {
       var ch = text.charAt(i);
 
+      if (!INLINE_SPECIAL_CHAR.test(ch)) {
+        INLINE_SPECIAL_SCAN.lastIndex = i + 1;
+        var runMatch = INLINE_SPECIAL_SCAN.exec(text);
+        var runEnd = runMatch ? runMatch.index : text.length;
+        buffer += text.slice(i, runEnd);
+        i = runEnd;
+        continue;
+      }
+
       if (ch === "\\" && i + 1 < text.length && "\\`*_{}[]()#+-.!~|>".indexOf(text.charAt(i + 1)) >= 0) {
         buffer += text.charAt(i + 1);
         i += 2;
@@ -121,8 +150,7 @@
         var tickEnd = i;
         while (text.charAt(tickEnd) === "`") tickEnd += 1;
         var run = tickEnd - i;
-        var fence = "";
-        for (var t = 0; t < run; t += 1) fence += "`";
+        var fence = text.slice(i, tickEnd);
         var closeAt = text.indexOf(fence, tickEnd);
         if (closeAt >= 0) {
           flush();
@@ -138,53 +166,57 @@
 
       if (depth < MAX_DEPTH) {
 
-        var tri = text.slice(i, i + 3);
-        if (tri === "***" || tri === "___") {
-          var triPrev = i > 0 ? text.charAt(i - 1) : "";
-          var triBoundary = tri === "***"
-            ? triPrev !== "*"
-            : (!triPrev || (!/[A-Za-z0-9]/.test(triPrev) && triPrev !== "_"));
-          if (triBoundary && text.charAt(i + 3) && !/\s/.test(text.charAt(i + 3))) {
-            var triEnd = text.indexOf(tri, i + 3);
-            if (triEnd > i + 3 && !/\s/.test(text.charAt(triEnd - 1))) {
-              var triAfter = text.charAt(triEnd + 3);
-              if (tri === "***" || !triAfter || (!/[A-Za-z0-9]/.test(triAfter) && triAfter !== "_")) {
-                flush();
-                var triStrong = create("strong", "chat-strong");
-                var triEm = create("em", "chat-em");
-                appendInline(triEm, text.slice(i + 3, triEnd), depth + 1, allowLinks);
-                triStrong.appendChild(triEm);
-                container.appendChild(triStrong);
-                i = triEnd + 3;
-                continue;
+        if (ch === "*" || ch === "_") {
+          var tri = text.slice(i, i + 3);
+          if (tri === "***" || tri === "___") {
+            var triPrev = i > 0 ? text.charAt(i - 1) : "";
+            var triBoundary = tri === "***"
+              ? triPrev !== "*"
+              : (!triPrev || (!/[A-Za-z0-9]/.test(triPrev) && triPrev !== "_"));
+            if (triBoundary && text.charAt(i + 3) && !/\s/.test(text.charAt(i + 3))) {
+              var triEnd = text.indexOf(tri, i + 3);
+              if (triEnd > i + 3 && !/\s/.test(text.charAt(triEnd - 1))) {
+                var triAfter = text.charAt(triEnd + 3);
+                if (tri === "***" || !triAfter || (!/[A-Za-z0-9]/.test(triAfter) && triAfter !== "_")) {
+                  flush();
+                  var triStrong = create("strong", "chat-strong");
+                  var triEm = create("em", "chat-em");
+                  appendInline(triEm, text.slice(i + 3, triEnd), depth + 1, allowLinks);
+                  triStrong.appendChild(triEm);
+                  container.appendChild(triStrong);
+                  i = triEnd + 3;
+                  continue;
+                }
               }
             }
           }
         }
 
 
-        var duo = text.slice(i, i + 2);
-        if (duo === "**" || duo === "__") {
-          var duoPrev = i > 0 ? text.charAt(i - 1) : "";
-          var duoBoundary = duo === "**"
-            ? duoPrev !== "*"
-            : (!duoPrev || (!/[A-Za-z0-9]/.test(duoPrev) && duoPrev !== "_"));
-          if (duoBoundary && text.charAt(i + 2) && !/\s/.test(text.charAt(i + 2))) {
-            var duoEnd = duo === "**" ? findDoubleStarClose(text, i + 2) : text.indexOf(duo, i + 2);
-            if (duoEnd > i + 2 && !/\s/.test(text.charAt(duoEnd - 1))) {
-              var duoAfter = text.charAt(duoEnd + 2);
-              if (duo === "**" || !duoAfter || (!/[A-Za-z0-9]/.test(duoAfter) && duoAfter !== "_")) {
-                flush();
-                appendFormatted("strong", "chat-strong", text.slice(i + 2, duoEnd), depth + 1, allowLinks);
-                i = duoEnd + 2;
-                continue;
+        if (ch === "*" || ch === "_") {
+          var duo = text.slice(i, i + 2);
+          if (duo === "**" || duo === "__") {
+            var duoPrev = i > 0 ? text.charAt(i - 1) : "";
+            var duoBoundary = duo === "**"
+              ? duoPrev !== "*"
+              : (!duoPrev || (!/[A-Za-z0-9]/.test(duoPrev) && duoPrev !== "_"));
+            if (duoBoundary && text.charAt(i + 2) && !/\s/.test(text.charAt(i + 2))) {
+              var duoEnd = duo === "**" ? findDoubleStarClose(text, i + 2) : text.indexOf(duo, i + 2);
+              if (duoEnd > i + 2 && !/\s/.test(text.charAt(duoEnd - 1))) {
+                var duoAfter = text.charAt(duoEnd + 2);
+                if (duo === "**" || !duoAfter || (!/[A-Za-z0-9]/.test(duoAfter) && duoAfter !== "_")) {
+                  flush();
+                  appendFormatted("strong", "chat-strong", text.slice(i + 2, duoEnd), depth + 1, allowLinks);
+                  i = duoEnd + 2;
+                  continue;
+                }
               }
             }
           }
         }
 
 
-        if (text.slice(i, i + 2) === "~~" && text.charAt(i + 2) && !/\s/.test(text.charAt(i + 2))) {
+        if (ch === "~" && text.slice(i, i + 2) === "~~" && text.charAt(i + 2) && !/\s/.test(text.charAt(i + 2))) {
           var strikeEnd = text.indexOf("~~", i + 2);
           if (strikeEnd > i + 2 && !/\s/.test(text.charAt(strikeEnd - 1))) {
             flush();
@@ -235,6 +267,18 @@
               var target = text.slice(labelEnd + 2, urlEnd).trim();
               if (target.charAt(0) === "<" && target.charAt(target.length - 1) === ">") target = target.slice(1, -1).trim();
               var targetToken = target.split(/\s+/)[0] || "";
+              var thread = threadId(targetToken);
+              if (thread) {
+                flush();
+                var threadLink = create("a", "chat-link chat-agent-link");
+                setAttr(threadLink, "href", "t3-thread://v1/" + thread);
+                setAttr(threadLink, "data-thread-id", thread);
+                setAttr(threadLink, "title", "Open this agent conversation");
+                appendInline(threadLink, text.slice(i + 1, labelEnd), depth + 1, false);
+                container.appendChild(threadLink);
+                i = urlEnd + 1;
+                continue;
+              }
               var safe = safeUrl(targetToken);
               if (safe) {
                 flush();
@@ -249,8 +293,8 @@
         }
 
 
-        var protocol = text.slice(i, i + 8).toLowerCase();
-        if (allowLinks && (protocol === "https://" || text.slice(i, i + 7).toLowerCase() === "http://") &&
+        if (allowLinks && (ch === "h" || ch === "H") &&
+            (text.slice(i, i + 8).toLowerCase() === "https://" || text.slice(i, i + 7).toLowerCase() === "http://") &&
             (i === 0 || !/[A-Za-z0-9_/]/.test(text.charAt(i - 1)))) {
           var urlScan = i;
           while (urlScan < text.length && !/[\s<>"']/.test(text.charAt(urlScan))) urlScan += 1;
@@ -260,7 +304,7 @@
             urlScan -= 1;
           }
           while (candidate.charAt(candidate.length - 1) === ")" &&
-                 (candidate.match(/\(/g) || []).length < (candidate.match(/\)/g) || []).length) {
+                 countChar(candidate, "(") < countChar(candidate, ")")) {
             candidate = candidate.slice(0, -1);
             urlScan -= 1;
           }
@@ -475,15 +519,43 @@
     return { node: list, next: i };
   }
 
+  function wireCopyButton(copyButton, codeText, opts) {
+    if (!copyButton || copyButton._copyWired) return;
+    copyButton._copyWired = true;
+    copyButton._copyCode = codeText;
+    copyButton.addEventListener("click", function () {
+      if (!opts || typeof opts.copyText !== "function") return;
+      var copyLabel = copyButton.querySelector ? copyButton.querySelector(".chat-code-copy-label") : null;
+      copyButton.disabled = true;
+      Promise.resolve().then(function () { return opts.copyText(copyButton._copyCode); }).then(function (ok) {
+        copyButton.disabled = false;
+        copyButton.classList.toggle("is-copied", Boolean(ok));
+        if (copyLabel) copyLabel.textContent = ok ? "Copied" : "Copy failed";
+        scheduleLabelReset();
+      }).catch(function () {
+        copyButton.disabled = false;
+        copyButton.classList.remove("is-copied");
+        if (copyLabel) copyLabel.textContent = "Copy failed";
+        scheduleLabelReset();
+      });
+      function scheduleLabelReset() {
+        if (!root.setTimeout) return;
+        root.clearTimeout(copyButton._copyTimer);
+        copyButton._copyTimer = root.setTimeout(function () {
+          copyButton.classList.remove("is-copied");
+          if (copyLabel) copyLabel.textContent = "Copy";
+        }, 1600);
+      }
+    });
+  }
+
   function codeBlock(lines, start, fence, opts) {
-    var codeLines = [];
     var cursor = start + 1;
     var closePattern = new RegExp("^ {0,3}" + fence.char + "{" + fence.len + ",}[ \\t]*$");
     while (cursor < lines.length && !closePattern.test(lines[cursor])) {
-      codeLines.push(lines[cursor]);
       cursor += 1;
     }
-    var codeText = codeLines.join("\n");
+    var codeText = lines.slice(start + 1, cursor).join("\n");
     var language = fence.info.split(/\s+/)[0] || "";
     var block = create("div", "chat-code-block");
     var bar = create("div", "chat-code-bar");
@@ -497,29 +569,7 @@
     }
     var copyLabel = create("span", "chat-code-copy-label", "Copy");
     copyButton.appendChild(copyLabel);
-    copyButton.addEventListener("click", function () {
-      if (!opts || typeof opts.copyText !== "function") return;
-      copyButton.disabled = true;
-      Promise.resolve().then(function () { return opts.copyText(codeText); }).then(function (ok) {
-        copyButton.disabled = false;
-        copyButton.classList.toggle("is-copied", Boolean(ok));
-        copyLabel.textContent = ok ? "Copied" : "Copy failed";
-        scheduleLabelReset();
-      }).catch(function () {
-        copyButton.disabled = false;
-        copyButton.classList.remove("is-copied");
-        copyLabel.textContent = "Copy failed";
-        scheduleLabelReset();
-      });
-      function scheduleLabelReset() {
-        if (!root.setTimeout) return;
-        root.clearTimeout(copyButton._copyTimer);
-        copyButton._copyTimer = root.setTimeout(function () {
-          copyButton.classList.remove("is-copied");
-          copyLabel.textContent = "Copy";
-        }, 1600);
-      }
-    });
+    wireCopyButton(copyButton, codeText, opts);
     bar.appendChild(copyButton);
     block.appendChild(bar);
     var pre = create("pre", "chat-code");
@@ -618,8 +668,29 @@
     }
   }
 
-  function render(container, source, renderOptions) {
-    if (!container) return null;
+  function iconKey(opts) {
+    if (!opts || typeof opts.makeIcon !== "function") return "";
+    if (!iconIds) return "anon:" + String(opts.makeIcon);
+    var id = iconIds.get(opts.makeIcon);
+    if (!id) {
+      id = String(nextIconId++);
+      iconIds.set(opts.makeIcon, id);
+    }
+    return "fn:" + id;
+  }
+
+  function cacheSet(key, entry) {
+    if (!cache) return;
+    if (cache.has(key)) cache.delete(key);
+    cache.set(key, entry);
+    while (cache.size > MAX_CACHE_ENTRIES) {
+      var oldest = cache.keys().next();
+      if (oldest.done) break;
+      cache.delete(oldest.value);
+    }
+  }
+
+  function buildTemplate(container, source, renderOptions) {
     var opts = renderOptions || {};
     var text = String(source == null ? "" : source).replace(/\r\n?/g, "\n");
     var lines = text.split("\n");
@@ -631,6 +702,58 @@
     var wrapper = create("div", "chat-text-block chat-markdown");
     renderBlocks(wrapper, lines.slice(start, end), 0, opts);
     if (!wrapper.childNodes.length) return null;
+    return wrapper;
+  }
+
+  function cloneTemplate(html, opts, codes) {
+    var holder = create("div", "");
+    holder.innerHTML = html;
+    var wrapper = holder.firstChild;
+    if (!wrapper || !wrapper.classList || !wrapper.classList.contains("chat-markdown")) return null;
+    var buttonList = wrapper.querySelectorAll ? wrapper.querySelectorAll(".chat-code-copy") : [];
+    for (var index = 0; index < buttonList.length; index += 1) {
+      wireCopyButton(buttonList[index], codes && index < codes.length ? codes[index] : "", opts);
+    }
+    return wrapper;
+  }
+
+  function render(container, source, renderOptions) {
+    if (!container) return null;
+    var opts = renderOptions || {};
+    var cacheable = Boolean(cache && doc && typeof doc.createElement === "function");
+    var key = "";
+    if (cacheable) {
+      key = (source == null ? "" : String(source)) + "\u0000" + (opts.copyText ? "1" : "0") + "\u0000" + iconKey(opts);
+      if (cache.has(key)) {
+        var cached = cache.get(key);
+        cache.delete(key);
+        cache.set(key, cached);
+        if (!cached.html) return null;
+        var restored = cloneTemplate(cached.html, opts, cached.codes);
+        if (!restored) {
+          cache.delete(key);
+        } else {
+          container.appendChild(restored);
+          return restored;
+        }
+      }
+    }
+    var wrapper = buildTemplate(container, source, renderOptions);
+    if (!wrapper) {
+      if (cacheable && key) cacheSet(key, { html: "" });
+      return null;
+    }
+    if (cacheable && key) {
+      var html = typeof wrapper.outerHTML === "string" ? wrapper.outerHTML : "";
+      if (html) {
+        var codes = [];
+        var buttons = wrapper.querySelectorAll ? wrapper.querySelectorAll(".chat-code-copy") : [];
+        for (var index = 0; index < buttons.length; index += 1) {
+          codes.push(typeof buttons[index]._copyCode === "string" ? buttons[index]._copyCode : "");
+        }
+        cacheSet(key, { html: html, codes: codes });
+      }
+    }
     container.appendChild(wrapper);
     return wrapper;
   }

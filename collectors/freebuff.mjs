@@ -663,6 +663,28 @@ function runAccountScript(bin, script) {
   });
 }
 
+function localDayKey(ts) {
+  const date = new Date(ts);
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+function dayKeyShift(key, days) {
+  if (!DATE_KEY_RE.test(key) || !days) return key;
+  const date = new Date(`${key}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return key;
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function alignDayKey(key, shiftDays, todayKey) {
+  if (typeof key !== 'string' || !DATE_KEY_RE.test(key)) return null;
+  let aligned = dayKeyShift(key, shiftDays);
+  if (aligned > todayKey) aligned = todayKey;
+  return aligned;
+}
+
 function sanitizeAccountUsage(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const streak = raw.streak && typeof raw.streak === 'object' ? raw.streak : {};
@@ -682,11 +704,21 @@ function sanitizeAccountUsage(raw) {
         units: number(entry.units),
       }))
     : [];
+  const localTodayKey = localDayKey(Date.now());
+  const rawTodayKey = typeof raw.todayDateKey === 'string' && DATE_KEY_RE.test(raw.todayDateKey) ? raw.todayDateKey : null;
+  let shiftDays = 0;
+  if (rawTodayKey) {
+    const rawMs = Date.parse(`${rawTodayKey}T00:00:00Z`);
+    const localMs = Date.parse(`${localTodayKey}T00:00:00Z`);
+    if (Number.isFinite(rawMs) && Number.isFinite(localMs)) {
+      shiftDays = Math.round((localMs - rawMs) / 86400000);
+    }
+  }
   const lifetimeDaily = Array.isArray(lifetime.daily)
     ? lifetime.daily
       .filter((entry) => entry && typeof entry === 'object')
       .map((entry) => ({
-        date: typeof entry.date === 'string' && DATE_KEY_RE.test(entry.date) ? entry.date : null,
+        date: alignDayKey(entry.date, shiftDays, localTodayKey),
         tokens: number(entry.tokens),
       }))
       .filter((entry) => entry.date)
@@ -698,7 +730,7 @@ function sanitizeAccountUsage(raw) {
     ok: true,
     fetchedAt: iso(raw.fetchedAt),
     timeZone: typeof raw.timeZone === 'string' ? raw.timeZone : null,
-    todayDateKey: typeof raw.todayDateKey === 'string' && DATE_KEY_RE.test(raw.todayDateKey) ? raw.todayDateKey : null,
+    todayDateKey: localTodayKey,
     windowDays: number(raw.windowDays),
     allTimeActiveDays: number(raw.allTimeActiveDays),
     streak: {
@@ -721,10 +753,10 @@ function sanitizeAccountUsage(raw) {
       outputTokens: number(lifetime.outputTokens),
       costUsd: number(lifetime.costUsd),
       peakDay: {
-        date: typeof peakDay.date === 'string' && DATE_KEY_RE.test(peakDay.date) ? peakDay.date : null,
+        date: alignDayKey(peakDay.date, shiftDays, localTodayKey),
         tokens: number(peakDay.tokens),
       },
-      firstDate: typeof lifetime.firstDate === 'string' && DATE_KEY_RE.test(lifetime.firstDate) ? lifetime.firstDate : null,
+      firstDate: alignDayKey(lifetime.firstDate, shiftDays, localTodayKey),
       days: number(lifetime.days),
       daily: lifetimeDaily,
     },

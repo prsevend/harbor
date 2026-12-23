@@ -70,6 +70,18 @@ function iso(value) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+function localDayKey(ts) {
+  const date = new Date(ts);
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+function localHourKey(ts) {
+  const date = new Date(ts);
+  return `${localDayKey(ts)}T${String(date.getHours()).padStart(2, '0')}`;
+}
+
 function cleanLabel(value, fallback) {
   if (typeof value !== 'string') return fallback;
   const trimmed = value.trim().replace(/[\\/]+$/, '');
@@ -106,7 +118,7 @@ function countUsage(session, usage, model, ts) {
   bucket.requests += 1;
   session.byModel.set(name, bucket);
   if (Number.isFinite(ts) && ts > 0) {
-    const day = new Date(ts).toISOString().slice(0, 10);
+    const day = localDayKey(ts);
     const dayBucket = session.byDay.get(day) || zeroTokens();
     addTokens(dayBucket, usage);
     session.byDay.set(day, dayBucket);
@@ -115,7 +127,7 @@ function countUsage(session, usage, model, ts) {
     addTokens(dayModelBucket, usage);
     dayModels.set(name, dayModelBucket);
     session.byDayModel.set(day, dayModels);
-    const hour = new Date(ts).toISOString().slice(0, 13);
+    const hour = localHourKey(ts);
     const hourBucket = session.byHour.get(hour) || zeroTokens();
     addTokens(hourBucket, usage);
     session.byHour.set(hour, hourBucket);
@@ -639,8 +651,7 @@ export async function scanUsage({
       if (remainder > 0) {
         const fallbackTs = session.updatedTs || session.createdTs;
         if (Number.isFinite(fallbackTs) && fallbackTs > 0) {
-          const fallbackDate = new Date(fallbackTs);
-          const day = fallbackDate.toISOString().slice(0, 10);
+          const day = localDayKey(fallbackTs);
           const merged = byDay.get(day) || zeroTokens();
           merged.total += remainder;
           byDay.set(day, merged);
@@ -652,7 +663,7 @@ export async function scanUsage({
           const fallbackModel = fallbackModels.get('unknown') || zeroTokens();
           fallbackModel.total += remainder;
           fallbackModels.set('unknown', fallbackModel);
-          const hour = fallbackDate.toISOString().slice(0, 13);
+          const hour = localHourKey(fallbackTs);
           const mergedHour = byHour.get(hour) || zeroTokens();
           mergedHour.total += remainder;
           byHour.set(hour, mergedHour);

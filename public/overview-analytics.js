@@ -89,14 +89,21 @@
     return match[1] + "-" + match[2] + "-" + match[3];
   }
 
+  function localDateKey(value) {
+    var date = value instanceof Date ? value : new Date(value);
+    if (isNaN(date.getTime())) return null;
+    return (
+      String(date.getFullYear()) + "-" +
+      pad2(date.getMonth() + 1) + "-" +
+      pad2(date.getDate())
+    );
+  }
+
   function anchorDate(state) {
-    var generated = isRecord(state) ? dateKeyOf(state.generatedAt) : null;
+    var generated = isRecord(state) ? localDateKey(state.generatedAt) : null;
     if (generated) return generated;
     var now = new Date();
-    return (
-      dateKeyOf(now.toISOString()) ||
-      String(now.getUTCFullYear()) + "-01-01"
-    );
+    return localDateKey(now) || String(now.getFullYear()) + "-01-01";
   }
 
   function shiftDate(key, offset) {
@@ -407,7 +414,8 @@
           if (ts === null) return;
           var tokens = nonNegative(point.tokens);
           if (!(tokens > 0)) return;
-          var date = new Date(ts).toISOString().slice(0, 10);
+          var date = localDateKey(ts);
+          if (!date) return;
           sessionSums[date] = (sessionSums[date] || 0) + tokens;
         });
         dailyPoints = Object.keys(sessionSums).map(function (date) {
@@ -418,6 +426,7 @@
       var modelDates = Object.create(null);
       dailyPoints.forEach(function (point) {
         var date = dateKeyOf(point.date);
+        if (date && date > anchor) date = anchor;
         var tokens = nonNegative(point.tokens);
         if (!date || !(tokens > 0)) return;
         providerDates[date] = true;
@@ -457,8 +466,8 @@
           if (!isRecord(point) || !point.model) return;
           var ts = numberValue(point.ts);
           if (ts === null) return;
-          var date = new Date(ts).toISOString().slice(0, 10);
-          if (!providerDates[date] || modelDates[date]) return;
+          var date = localDateKey(ts);
+          if (!date || !providerDates[date] || modelDates[date]) return;
           var rawTokens = isRecord(point.breakdown) ? point.breakdown : {};
           addModel(
             date,
@@ -531,6 +540,7 @@
       asArray(providerSeries.daily).forEach(function (point) {
         if (!isRecord(point)) return;
         var key = dateKeyOf(point.date);
+        if (key && key > anchor) key = anchor;
         if (!key || !Object.prototype.hasOwnProperty.call(tokensByDate, key)) return;
         var tokens = numberValue(point.tokens);
         if (tokens === null || tokens <= 0) return;

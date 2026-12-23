@@ -23,7 +23,7 @@ test('slash input opens command list with skills and MCPs', () => {
   const root = slash.resolveInput('/');
   assert.equal(root.mode, 'commands');
   const names = root.items.map((command) => command.name);
-  for (const name of ['skills', 'mcps', 'model', 'effort', 'agents', 'new', 'clear']) {
+  for (const name of ['skills', 'mcps', 'model', 'effort', 'compact', 'agents', 'new', 'clear']) {
     assert.ok(names.includes(name), `${name} command should be listed`);
   }
   assert.deepEqual(Array.from(slash.resolveInput('/sk').items, (command) => command.name), ['skills']);
@@ -51,6 +51,11 @@ test('action commands appear only without extra text', () => {
   assert.equal(action.items.length, 1);
   assert.equal(action.items[0].action, 'new');
   assert.equal(slash.resolveInput('/new extra').items.length, 0);
+  const compact = slash.resolveInput('/compact');
+  assert.equal(compact.mode, 'commands');
+  assert.equal(compact.items.length, 1);
+  assert.equal(compact.items[0].action, 'compact');
+  assert.equal(slash.resolveInput('/compact extra').items.length, 0);
 });
 
 test('filterEntries matches every search word across selected fields', () => {

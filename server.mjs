@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
 import { createReadStream } from 'node:fs';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { hostname as osHostname, networkInterfaces } from 'node:os';
@@ -45,7 +46,7 @@ import {
   harborDependencyStatus,
   harborDepsAutoInstallEnabled,
 } from './dependencies.mjs';
-import { usageSourceName } from './usage-sources.mjs';
+import { usageSourceDefinition, usageSourceName } from './usage-sources.mjs';
 import { estimateProviderUsageCost } from './pricing.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -66,12 +67,12 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const WILDCARD_HOSTS = new Set(['0.0.0.0', '::']);
 const REQUIRE_LAN = /^(1|true|yes)$/i.test(String(process.env.HARBOR_REQUIRE_LAN || '').trim());
 const API_VERSION = 2;
-const SERVER_VERSION = '1.22.0';
+const SERVER_VERSION = '1.3.0';
 const PROBE_TIMEOUT_MS = 1000;
 const MAX_BODY_BYTES = 32 * 1024;
-const COLLECTOR_CACHE_MS = 8000;
+const COLLECTOR_CACHE_MS = 20000;
 const LIVE_WAIT_MS = 1500;
-const LIVE_WARM_MS = 2500;
+const LIVE_WARM_MS = 5000;
 const STARTED_AT = Date.now();
 const AUTH = createAuth({ dataDir: DATA_DIR });
 
@@ -125,25 +126,59 @@ let publicRootReal = null;
 
 
 const STATE_CACHE_MS = 2500;
-const STATE_STALE_MS = 60000;
-const LIVE_SNAPSHOT_CACHE_MS = 2500;
-const LIVE_SNAPSHOT_STALE_MS = 30000;
-const CONVERSATIONS_CACHE_MS = 12000;
-const CONVERSATIONS_STALE_MS = 120000;
-const STATE_LIVE_SNAPSHOT_CACHE_MS = 4000;
-const STATE_LIVE_SNAPSHOT_STALE_MS = 20000;
+const STATE_STALE_MS = 24 * 60 * 60 * 1000;
+const LIVE_SNAPSHOT_CACHE_MS = 5000;
+const LIVE_SNAPSHOT_STALE_MS = 5 * 60 * 1000;
+const CONVERSATIONS_CACHE_MS = 15000;
+const CONVERSATIONS_STALE_MS = 15 * 60 * 1000;
+const STATE_LIVE_SNAPSHOT_CACHE_MS = 8000;
+const STATE_LIVE_SNAPSHOT_STALE_MS = 5 * 60 * 1000;
 const COMPRESSIBLE_EXTENSIONS = new Set(['.html', '.htm', '.js', '.mjs', '.css', '.json', '.svg', '.txt', '.webmanifest', '.map']);
 const STATIC_GZIP_CACHE_MAX_BYTES = 24 * 1024 * 1024;
 const STATIC_GZIP_CACHE_MAX_FILE_BYTES = 4 * 1024 * 1024;
 const staticGzipCache = new Map();
 let staticGzipCacheBytes = 0;
 
+async function precompressStatic() {
+  try {
+    const entries = await readdir(PUBLIC_DIR, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const extension = path.extname(entry.name).toLowerCase();
+      if (!COMPRESSIBLE_EXTENSIONS.has(extension)) continue;
+      const file = path.join(PUBLIC_DIR, entry.name);
+      if (staticGzipCache.has(file)) continue;
+      try {
+        const info = await stat(file);
+        if (!info.isFile() || info.size < 1024 || info.size > STATIC_GZIP_CACHE_MAX_FILE_BYTES) continue;
+        const packed = gzipSync(await readFile(file));
+        if (staticGzipCacheBytes + packed.length > STATIC_GZIP_CACHE_MAX_BYTES) continue;
+        staticGzipCache.set(file, { mtimeMs: info.mtimeMs, size: info.size, body: packed });
+        staticGzipCacheBytes += packed.length;
+      } catch {}
+    }
+  } catch {}
+}
+
 function createSwrCache(refresh, freshMs, staleMs) {
   let entry = null;
   let inflight = null;
   let generation = 0;
+  let timer = null;
+  function scheduleBackground() {
+    if (inflight || timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      run().catch(() => {});
+    }, 0);
+    timer.unref?.();
+  }
   function run() {
     if (inflight) return inflight;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
     const current = generation;
     const pending = Promise.resolve()
       .then(refresh)
@@ -162,24 +197,33 @@ function createSwrCache(refresh, freshMs, staleMs) {
       if (entry) {
         const age = Date.now() - entry.at;
         if (age < freshMs) return entry.value;
-        if (age < staleMs) {
-
-
-          const timer = setTimeout(() => { run().catch(() => {}); }, 0);
-          timer.unref?.();
-          return entry.value;
-        }
+        // Never block a request on a refresh: serve the last good value now and
+        // rebuild off the request path. staleMs is retained for cache callers'
+        // configured lifetime, but an expired value still avoids blocking.
+        scheduleBackground();
+        return entry.value;
       }
       return run();
     },
-    refresh: run,
+    refresh() {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      return run();
+    },
     stale() {
       if (entry) entry.at = 0;
+      scheduleBackground();
     },
     invalidate() {
       generation += 1;
       entry = null;
       inflight = null;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
     },
   };
 }
@@ -193,6 +237,57 @@ const stateLiveSnapshotCache = createSwrCache(
 );
 const conversationsCache = createSwrCache(() => listConversations(), CONVERSATIONS_CACHE_MS, CONVERSATIONS_STALE_MS);
 
+// Chat polling can overlap or repeat within a tick. Keep a very short response
+// cache so bursts reuse the same object (and its weak-map JSON/gzip body).
+const CHAT_RESPONSE_CACHE_MS = 600;
+const CHAT_RESPONSE_CACHE_MAX_ENTRIES = 80;
+const chatResponseCache = new Map();
+let chatResponseCacheGeneration = 0;
+
+function invalidateChatResponseCache() {
+  chatResponseCacheGeneration += 1;
+  chatResponseCache.clear();
+}
+
+async function getConversationCached(provider, id) {
+  const key = `${provider}:${id}`;
+  const cached = chatResponseCache.get(key);
+  if (cached) {
+    if (cached.pending) return cached.pending;
+    if (cached.value && Date.now() - cached.at < CHAT_RESPONSE_CACHE_MS) {
+      chatResponseCache.delete(key);
+      chatResponseCache.set(key, cached);
+      return cached.value;
+    }
+  }
+  const generation = chatResponseCacheGeneration;
+  const pending = Promise.resolve()
+    .then(() => getConversation(provider, id))
+    .then((value) => {
+      if (generation === chatResponseCacheGeneration) {
+        if (value) {
+          chatResponseCache.delete(key);
+          chatResponseCache.set(key, { at: Date.now(), value, pending: null });
+          while (chatResponseCache.size > CHAT_RESPONSE_CACHE_MAX_ENTRIES) {
+            const oldest = chatResponseCache.keys().next().value;
+            if (oldest === key) break;
+            chatResponseCache.delete(oldest);
+          }
+        } else if (chatResponseCache.get(key)?.pending === pending) {
+          chatResponseCache.delete(key);
+        }
+      }
+      return value;
+    })
+    .catch((error) => {
+      if (chatResponseCache.get(key)?.pending === pending) chatResponseCache.delete(key);
+      throw error;
+    });
+  chatResponseCache.delete(key);
+  chatResponseCache.set(key, { at: 0, value: null, pending });
+  return pending;
+}
+
 function invalidateStateCache() {
   stateCache.invalidate();
 }
@@ -201,6 +296,7 @@ function invalidateConversationCache() {
   conversationsCache.invalidate();
   liveSnapshotCache.invalidate();
   stateLiveSnapshotCache.invalidate();
+  invalidateChatResponseCache();
 }
 
 setConversationChangeHook(invalidateConversationCache);
@@ -643,8 +739,8 @@ async function loadCcUsage(notes) {
   }
 }
 
-function providerFromUsageSource(id, usage) {
-  const name = usageSourceName(id) || id;
+function providerFromUsageSource(id, usage, nameOverride = '') {
+  const name = cleanText(nameOverride, 80) || usageSourceName(id) || id;
   const hasUsage = Boolean(usage && usage.detected);
   const total = hasUsage ? Number(usage.totalTokens) || 0 : 0;
   return normalizeCollectorResult({ id, name }, {
@@ -934,8 +1030,21 @@ function enrichAgents(agents, snapshots) {
   return agents;
 }
 
+function localDayKey(ts) {
+  const date = new Date(ts);
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+function localHourKey(ts) {
+  const date = new Date(ts);
+  return `${localDayKey(ts)}T${String(date.getHours()).padStart(2, '0')}`;
+}
+
 function buildUsageSeries(providers) {
   const out = { generatedAt: new Date().toISOString(), providers: {} };
+  const todayKey = localDayKey(Date.now());
   const tokenCount = (value) => {
     const count = Number(value);
     return Number.isFinite(count) && count > 0 ? count : 0;
@@ -996,7 +1105,8 @@ function buildUsageSeries(providers) {
     if (series && Array.isArray(series.buckets) && series.buckets.length) {
       daily = series.buckets
         .map((bucket) => {
-          const date = String(bucket.date || '');
+          let date = String(bucket.date || '');
+          if (/^\d{4}-\d{2}-\d{2}$/.test(date) && date > todayKey) date = todayKey;
           const tokens = Number(bucket.tokens) || 0;
           const models = Array.isArray(bucket.models)
             ? bucket.models.map(cleanModel).filter(Boolean).sort((a, b) => b.total - a.total)
@@ -1017,7 +1127,7 @@ function buildUsageSeries(providers) {
       const byDate = new Map();
       const byDateModels = new Map();
       for (const point of sessionPoints) {
-        const date = new Date(point.ts).toISOString().slice(0, 10);
+        const date = localDayKey(point.ts);
         byDate.set(date, (byDate.get(date) || 0) + point.tokens);
         const key = point.model || 'unknown';
         let modelMap = byDateModels.get(date);
@@ -1053,7 +1163,7 @@ function buildUsageSeries(providers) {
     if (!hourly.length) {
       const byHour = new Map();
       for (const point of sessionPoints) {
-        const hour = new Date(point.ts).toISOString().slice(0, 13);
+        const hour = localHourKey(point.ts);
         byHour.set(hour, (byHour.get(hour) || 0) + point.tokens);
       }
       hourly = [...byHour.entries()].map(([hour, tokens]) => ({ hour, tokens })).sort((a, b) => a.hour.localeCompare(b.hour));
@@ -1098,6 +1208,7 @@ function livePid(agent) {
 
 function mergeLiveAgents(agents, live) {
   if (!live) return agents;
+  if (!Array.isArray(agents.notes)) agents.notes = [];
   const notes = agents.notes;
   const providersById = new Map();
   const providersByKey = new Map();
@@ -1158,7 +1269,7 @@ function mergeLiveAgents(agents, live) {
     agents.list.push(agent);
   }
 
-  for (const error of live.errors) notes.push(cleanText(error, 200));
+  for (const error of Array.isArray(live.errors) ? live.errors : []) notes.push(cleanText(error, 200));
   return agents;
 }
 
@@ -1239,6 +1350,15 @@ async function buildState() {
     if (id === 'pi' && piSources.length && piSources.every((value) => /deepai-code/i.test(value))) continue;
     const usage = ccusage && ccusage.providers ? ccusage.providers[id] : null;
     providers.push(providerFromUsageSource(id, usage));
+    covered.add(id);
+  }
+  for (const connection of connections) {
+    const id = connection && connection.id;
+    if (!id || covered.has(id) || /^custom-/.test(id)) continue;
+    if (!usageSourceDefinition(id)) continue;
+    const usage = ccusage && ccusage.providers ? ccusage.providers[id] : null;
+    providers.push(providerFromUsageSource(id, usage, connection.name || ''));
+    covered.add(id);
   }
   for (const provider of providers) reconcileWithCcusage(provider, ccusage);
   estimateMissingProviderCosts(providers);
@@ -1272,7 +1392,7 @@ async function buildState() {
   }
 
   for (const agent of normalizeHistoryAgents(historyEntries)) addAgent(agent);
-  const agents = mergeLiveAgents({ list: [...byId.values()], providers }, live);
+  const agents = mergeLiveAgents({ list: [...byId.values()], providers, notes: [] }, live);
   enrichAgents(agents.list, liveSnapshot && liveSnapshot.agents);
 
   return {
@@ -1299,18 +1419,68 @@ async function buildState() {
   };
 }
 
-function sendJson(response, statusCode, payload, extraHeaders = {}) {
-  let body = Buffer.from(JSON.stringify(payload));
+const jsonBodyCache = new WeakMap();
+
+function jsonEtagFor(raw, entry) {
+  if (entry) {
+    if (!entry.etag) entry.etag = `W/"${createHash('sha1').update(raw).digest('base64url')}"`;
+    return entry.etag;
+  }
+  return `W/"${createHash('sha1').update(raw).digest('base64url')}"`;
+}
+
+function jsonBodyFor(payload, wantsGzip, wantsEtag = false) {
+  const cacheable = payload && typeof payload === 'object';
+  let entry = null;
+  if (cacheable) {
+    entry = jsonBodyCache.get(payload);
+    if (!entry) {
+      entry = { raw: null, gz: undefined, etag: undefined };
+      jsonBodyCache.set(payload, entry);
+    }
+  }
+  let raw = entry ? entry.raw : null;
+  if (!raw) {
+    raw = Buffer.from(JSON.stringify(payload));
+    if (entry) entry.raw = raw;
+  }
+  const etag = wantsEtag ? jsonEtagFor(raw, entry) : undefined;
+  if (!wantsGzip || raw.length < 1024) return { body: raw, gzip: false, etag };
+  if (!entry) return { body: gzipSync(raw), gzip: true, etag };
+  if (entry.gz === undefined) entry.gz = gzipSync(raw);
+  return entry.gz ? { body: entry.gz, gzip: true, etag } : { body: raw, gzip: false, etag };
+}
+
+function etagMatches(header, etag) {
+  const value = String(header || '').trim();
+  if (!value || !etag) return false;
+  if (value === '*') return true;
+  const target = etag.replace(/^W\//, '');
+  return value.split(',').some((part) => part.trim().replace(/^W\//, '') === target);
+}
+
+function sendJson(response, statusCode, payload, extraHeaders = {}, options = {}) {
+  const wantsEtag = Boolean(options.etag);
+  const packed = jsonBodyFor(payload, acceptsGzip(response.req), wantsEtag);
+  const body = packed.body;
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
+    'Cache-Control': options.cacheControl || 'no-store',
     'X-Content-Type-Options': 'nosniff',
     ...extraHeaders,
   };
-  if (body.length >= 1024 && acceptsGzip(response.req)) {
-    body = gzipSync(body);
+  if (packed.etag) headers['ETag'] = packed.etag;
+  if (packed.gzip) {
     headers['Content-Encoding'] = 'gzip';
     headers['Vary'] = headers['Vary'] ? `${headers['Vary']}, Accept-Encoding` : 'Accept-Encoding';
+  }
+  if (wantsEtag && statusCode === 200 && etagMatches(response.req.headers['if-none-match'], packed.etag)) {
+    delete headers['Content-Type'];
+    delete headers['Content-Encoding'];
+    delete headers['Content-Length'];
+    response.writeHead(304, headers);
+    response.end();
+    return;
   }
   headers['Content-Length'] = body.length;
   response.writeHead(statusCode, headers);
@@ -2107,7 +2277,7 @@ async function handleApi(request, response, url) {
   }
 
   if (pathname === '/api/conversations' && head) {
-    sendJson(response, 200, await conversationsCache.get());
+    sendJson(response, 200, await conversationsCache.get(), {}, { etag: true, cacheControl: 'private, no-cache' });
     return;
   }
 
@@ -2118,12 +2288,12 @@ async function handleApi(request, response, url) {
       sendJson(response, 400, { ok: false, error: 'provider and id are required' });
       return;
     }
-    const conversation = await getConversation(provider, id);
+    const conversation = await getConversationCached(provider, id);
     if (!conversation) {
       sendJson(response, 404, { ok: false, error: 'Conversation not found' });
       return;
     }
-    sendJson(response, 200, conversation);
+    sendJson(response, 200, conversation, {}, { etag: true, cacheControl: 'private, no-cache' });
     return;
   }
 
@@ -2419,6 +2589,7 @@ async function handleApi(request, response, url) {
     invalidateCollectors();
     liveSnapshotCache.stale();
     conversationsCache.stale();
+    invalidateChatResponseCache();
 
 
     stateCache.refresh().catch(() => {});
@@ -2805,6 +2976,7 @@ async function start() {
     const mcpSync = syncMcpServersToDeepAi();
     if (mcpSync.changed) console.log('DeepAI Code MCP config updated.');
     else if (mcpSync.ok === false) console.error(`DeepAI Code MCP config: ${cleanText(mcpSync.error, 240)}`);
+    setImmediate(() => { void precompressStatic(); });
     stateCache.refresh().catch(() => {});
     liveSnapshotCache.refresh().catch(() => {});
     conversationsCache.refresh().catch(() => {});

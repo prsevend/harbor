@@ -8,6 +8,7 @@
 
 
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import { createFreebuffSession } from './freebuff-session.mjs';
 import { freebuffBridgePath, freebuffCliPath } from '../paths.mjs';
 
@@ -41,7 +42,7 @@ function bridgeError(result, fallback) {
 }
 
 class Bridge {
-  constructor(configDir) {
+  constructor(configDir, projectRoot = ROOT) {
     this.nextId = 1;
     this.pending = new Map();
     this.buffer = '';
@@ -51,7 +52,7 @@ class Bridge {
       windowsHide: true,
       env: {
         ...process.env,
-        FREEBUFF_PROJECT_ROOT: ROOT,
+        FREEBUFF_PROJECT_ROOT: projectRoot,
         FREEBUFF_MCP_CLI_MODE: 'pty',
         FREEBUFF_CLI_PATH: CLI,
         FREEBUFF_CONFIG_DIR: configDir,
@@ -127,6 +128,13 @@ async function main() {
   const input = await readStdin();
   const threadId = typeof input.threadId === 'string' ? input.threadId.trim() : '';
   const text = typeof input.text === 'string' ? input.text.trim() : '';
+  const cwdInput = typeof input.cwd === 'string' ? input.cwd.trim().slice(0, 500) : '';
+  let cwd = ROOT;
+  if (cwdInput) {
+    try {
+      if (fs.statSync(cwdInput).isDirectory()) cwd = cwdInput;
+    } catch {   }
+  }
   const model = typeof input.model === 'string' ? input.model.trim().slice(0, MAX_MODEL_CHARS) : '';
   const modelKey = typeof input.modelKey === 'string' ? input.modelKey.trim().slice(0, 80) : '';
   const effort = typeof input.effort === 'string' ? input.effort.trim().toLowerCase().slice(0, MAX_EFFORT_CHARS) : '';
@@ -134,21 +142,31 @@ async function main() {
   if (!threadId || !text) throw new Error('threadId and text are required.');
   if (model && !modelKey) throw new Error('Freebuff model key is missing. Pick the model again.');
   const session = createFreebuffSession({ modelKey, effort, fixedEffort });
-  const bridge = new Bridge(session.configDir);
+  const bridge = new Bridge(session.configDir, cwd);
   try {
     await bridge.init();
     const sent = await bridge.tool('send_message', { threadId, text }, 60000);
     if (!sent || sent.ok === false) throw new Error(bridgeError(sent, 'Freebuff rejected the message.'));
+    const turnId = sent.turnId;
+    if (turnId) {
+      await sleep(900);
+      let early = null;
+      try { early = await bridge.tool('get_turn', { turnId, limit: 10 }, 20000); } catch { early = null; }
+      const earlyState = String((early && early.turn && early.turn.state) || (early && early.state) || '').toLowerCase();
+      if (TERMINAL.has(earlyState) && earlyState !== 'completed' && earlyState !== 'complete' && earlyState !== 'done') {
+        const detail = (early && early.turn && early.turn.error) || (early && early.error) || 'Freebuff could not start this message.';
+        throw new Error(String(detail));
+      }
+    }
     process.stdout.write(`${JSON.stringify({
       ok: true,
-      turnId: sent.turnId || null,
+      turnId: turnId || null,
       state: sent.state || 'running',
       model: model || null,
       modelKey: modelKey || null,
       effort: effort || null,
       modelVerification: modelKey ? 'configured' : 'default',
     })}\n`);
-    const turnId = sent.turnId;
     if (!turnId) return;
     const deadline = Date.now() + MAX_TURN_WAIT_MS;
     while (!bridge.exited && Date.now() < deadline) {

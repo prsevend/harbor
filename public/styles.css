@@ -1675,8 +1675,8 @@ h1, h2, h3 { text-wrap: balance; scroll-margin-top: 20px; }
   to { transform: scaleX(1); opacity: 1; }
 }
 @keyframes harbor-live-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 255, 255, .28); }
-  50% { box-shadow: 0 0 0 4px rgba(255, 255, 255, 0); }
+  0%, 100% { opacity: 1; }
+  50% { opacity: .55; }
 }
 
 

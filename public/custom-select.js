@@ -1027,13 +1027,15 @@
 
       mutations.forEach(function (mutation) {
         if (mutation.type === "childList") {
-          touched = true;
-          Array.prototype.forEach.call(mutation.addedNodes, function (node) {
-            if (!isElement(node)) return;
-            if (isSelect(node) || (node.querySelector && node.querySelector("select"))) {
-              enhanceRoots.push(node);
-            }
-          });
+          if (mutation.removedNodes && mutation.removedNodes.length) touched = true;
+          if (mutation.addedNodes && mutation.addedNodes.length) {
+            Array.prototype.forEach.call(mutation.addedNodes, function (node) {
+              if (!isElement(node)) return;
+              if (isSelect(node) || (node.childElementCount && node.querySelector && node.querySelector("select"))) {
+                enhanceRoots.push(node);
+              }
+            });
+          }
           var targetSelect = changedSelectFrom(mutation.target);
           if (targetSelect) refreshTargets.push(targetSelect);
         } else if (mutation.type === "attributes") {
@@ -1072,7 +1074,7 @@
     document.addEventListener("pointerdown", onDocumentPointerDown, true);
     document.addEventListener("keydown", onDocumentKeydown, true);
     window.addEventListener("resize", repositionSoon);
-    window.addEventListener("scroll", repositionSoon, true);
+    window.addEventListener("scroll", repositionSoon, { capture: true, passive: true });
     if (window.visualViewport) {
       window.visualViewport.addEventListener("resize", repositionSoon);
       window.visualViewport.addEventListener("scroll", repositionSoon);
