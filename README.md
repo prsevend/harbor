@@ -2,7 +2,9 @@
   <img src="./site/assets/harbor-mark.svg" alt="harbors logo" width="160">
 </p>
 
-<h1 align="center">Harbor</h1>
+<h1 align="center">
+  <a href="https://prsevend.github.io/harbor">Harbor</a>
+</h1>
 
 <p align="center">
   Harbor is a local dashboard for AI coding agents. It reads state already on
